@@ -1,0 +1,84 @@
+name: Android PR Check
+
+on:
+  pull_request:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: '17'
+  COMPILE_SDK_PACKAGE: 'platforms;android-37.0'
+  BUILD_TOOLS_PACKAGE: 'build-tools;37.0.0'
+  NDK_PACKAGE: 'ndk;28.2.13676358'
+  CMAKE_PACKAGE: 'cmake;3.22.1'
+
+jobs:
+  verify:
+    name: Compile Debug APK (PR)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Gradle with caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Platform, Build-Tools, NDK, and CMake
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install \
+            "${COMPILE_SDK_PACKAGE}" \
+            "${BUILD_TOOLS_PACKAGE}" \
+            "${NDK_PACKAGE}" \
+            "${CMAKE_PACKAGE}"
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Ensure debug keystore exists
+        shell: bash
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload PR Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeckLab-PR-${{ github.event.pull_request.number }}-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

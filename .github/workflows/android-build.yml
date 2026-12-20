@@ -1,0 +1,249 @@
+name: Android Build & Release
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: '17'
+  COMPILE_SDK_PACKAGE: 'platforms;android-37.0'
+  BUILD_TOOLS_PACKAGE: 'build-tools;37.0.0'
+  NDK_PACKAGE: 'ndk;28.2.13676358'
+  CMAKE_PACKAGE: 'cmake;3.22.1'
+
+jobs:
+  build:
+    name: Build Debug & Release APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Gradle with caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Platform, Build-Tools, NDK, and CMake
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install \
+            "${COMPILE_SDK_PACKAGE}" \
+            "${BUILD_TOOLS_PACKAGE}" \
+            "${NDK_PACKAGE}" \
+            "${CMAKE_PACKAGE}"
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Ensure debug keystore exists
+        shell: bash
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              echo "Decoding repository debug.keystore.base64 -> debug.keystore"
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              echo "::notice::debug.keystore not found; generating a temporary debug keystore for CI."
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Configure optional release signing (with fallback)
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && \
+             [ -n "${ANDROID_KEYSTORE_PASSWORD}" ] && \
+             [ -n "${ANDROID_KEY_ALIAS}" ] && \
+             [ -n "${ANDROID_KEY_PASSWORD}" ]; then
+            echo "All release signing secrets detected."
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > app/release-keystore.jks
+            echo "using_release_secret=true" >> "${GITHUB_OUTPUT}"
+
+            # app/build.gradle.kts keeps keyAlias = "upload" for platform compatibility.
+            # If the secret keystore uses "upload", Gradle signs directly with it.
+            # Otherwise, build with a temp keystore and re-sign cleanly with apksigner below.
+            if [ "${ANDROID_KEY_ALIAS}" = "upload" ]; then
+              echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/app/release-keystore.jks" >> "${GITHUB_ENV}"
+              echo "STORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
+              echo "KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+              echo "needs_custom_alias_resign=false" >> "${GITHUB_OUTPUT}"
+            else
+              echo "::notice::Secret alias differs from 'upload'; will re-sign release APK via apksigner after Gradle packaging."
+              TEMP_PW="ci-temp-upload-pass"
+              keytool -genkeypair -v \
+                -keystore "${RUNNER_TEMP}/ci-temp-upload.jks" \
+                -storepass "${TEMP_PW}" \
+                -alias upload \
+                -keypass "${TEMP_PW}" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 30 \
+                -dname "CN=DeckLab CI Temp,O=DeckLab,C=US"
+              echo "KEYSTORE_PATH=${RUNNER_TEMP}/ci-temp-upload.jks" >> "${GITHUB_ENV}"
+              echo "STORE_PASSWORD=${TEMP_PW}" >> "${GITHUB_ENV}"
+              echo "KEY_PASSWORD=${TEMP_PW}" >> "${GITHUB_ENV}"
+              echo "needs_custom_alias_resign=true" >> "${GITHUB_OUTPUT}"
+            fi
+          else
+            echo "::notice::One or more release signing secrets are missing. Falling back to a temporary self-signed keystore so the release APK stays directly installable."
+            FALLBACK_PW="android"
+            keytool -genkeypair -v \
+              -keystore "${RUNNER_TEMP}/ci-fallback-release.jks" \
+              -storepass "${FALLBACK_PW}" \
+              -alias upload \
+              -keypass "${FALLBACK_PW}" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=DeckLab CI Debug,O=DeckLab,C=US"
+            echo "KEYSTORE_PATH=${RUNNER_TEMP}/ci-fallback-release.jks" >> "${GITHUB_ENV}"
+            echo "STORE_PASSWORD=${FALLBACK_PW}" >> "${GITHUB_ENV}"
+            echo "KEY_PASSWORD=${FALLBACK_PW}" >> "${GITHUB_ENV}"
+            echo "using_release_secret=false" >> "${GITHUB_OUTPUT}"
+            echo "needs_custom_alias_resign=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Build Release APK
+        run: ./gradlew assembleRelease --stacktrace
+
+      - name: Re-sign Release APK with custom key alias (if needed)
+        if: steps.signing.outputs.needs_custom_alias_resign == 'true'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          BUILD_TOOLS_DIR="$(ls -d "${SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)"
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          SIGNED_APK="app/build/outputs/apk/release/app-release-resigned.apk"
+
+          "${BUILD_TOOLS_DIR}/apksigner" sign \
+            --ks app/release-keystore.jks \
+            --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+            --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+            --key-pass "env:ANDROID_KEY_PASSWORD" \
+            --out "${SIGNED_APK}" \
+            "${SRC_APK}"
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${SIGNED_APK}"
+          mv "${SIGNED_APK}" "${SRC_APK}"
+
+      - name: Rename APK outputs with short commit SHA
+        id: apks
+        shell: bash
+        run: |
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          OUT_DIR="dist"
+          mkdir -p "${OUT_DIR}"
+
+          DEBUG_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_SRC="app/build/outputs/apk/release/app-release.apk"
+
+          DEBUG_NAME="DeckLab-debug-${SHORT_SHA}.apk"
+          RELEASE_NAME="DeckLab-release-${SHORT_SHA}.apk"
+
+          cp "${DEBUG_SRC}" "${OUT_DIR}/${DEBUG_NAME}"
+          cp "${RELEASE_SRC}" "${OUT_DIR}/${RELEASE_NAME}"
+
+          echo "short_sha=${SHORT_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "debug_apk=${OUT_DIR}/${DEBUG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "release_apk=${OUT_DIR}/${RELEASE_NAME}" >> "${GITHUB_OUTPUT}"
+          ls -lh "${OUT_DIR}"
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeckLab-APKs-${{ steps.apks.outputs.short_sha }}
+          path: |
+            ${{ steps.apks.outputs.debug_apk }}
+            ${{ steps.apks.outputs.release_apk }}
+          retention-days: 30
+
+      - name: Prepare release notes
+        id: notes
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          COMMIT_SHA: ${{ github.sha }}
+          SHORT_SHA: ${{ steps.apks.outputs.short_sha }}
+          USING_SECRET: ${{ steps.signing.outputs.using_release_secret }}
+        run: |
+          COMMIT_MSG="$(git log -1 --pretty=%B)"
+          if [ "${USING_SECRET}" = "true" ]; then
+            SIGN_NOTE="Release signing key (GitHub Secrets)"
+          else
+            SIGN_NOTE="Temporary self-signed CI fallback key (directly installable)"
+          fi
+
+          {
+            echo "## DeckLab Build #${RUN_NUMBER} (\`${SHORT_SHA}\`)"
+            echo ""
+            echo "- **Branch:** \`${REF_NAME}\`"
+            echo "- **Commit:** \`${COMMIT_SHA}\`"
+            echo "- **Signing:** ${SIGN_NOTE}"
+            echo ""
+            echo "### Commit Message"
+            echo '```text'
+            echo "${COMMIT_MSG}"
+            echo '```'
+          } > "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: DeckLab Build #${{ github.run_number }} (${{ steps.apks.outputs.short_sha }})
+          body_path: ${{ runner.temp }}/release-notes.md
+          prerelease: false
+          make_latest: "true"
+          files: |
+            ${{ steps.apks.outputs.release_apk }}
+            ${{ steps.apks.outputs.debug_apk }}
+
+      - name: Clean up temporary keystore files
+        if: always()
+        shell: bash
+        run: |
+          rm -f app/release-keystore.jks \
+                "${RUNNER_TEMP}/ci-temp-upload.jks" \
+                "${RUNNER_TEMP}/ci-fallback-release.jks" \
+                "${RUNNER_TEMP}/release-notes.md"

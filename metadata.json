@@ -1,0 +1,6 @@
+{
+  "name": "DeckLab",
+  "description": "100% offline dual-deck low-latency native Android DJ mixer powered by Oboe C++ and MediaCodec.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
