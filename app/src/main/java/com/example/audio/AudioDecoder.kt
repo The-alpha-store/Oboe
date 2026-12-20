@@ -1,13 +1,18 @@
 package com.example.audio
 
+import android.content.ContentUris
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import java.io.File
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.max
@@ -46,9 +51,13 @@ object AudioDecoder {
         val displayName = resolveDisplayName(context, uri)
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
+        var afd: AssetFileDescriptor? = null
+        var pfd: ParcelFileDescriptor? = null
 
         try {
-          extractor.setDataSource(context, uri, null)
+          val opened = openExtractorDataSource(context, uri, extractor)
+          afd = opened.first
+          pfd = opened.second
 
           val audioTrackIndex = findFirstAudioTrack(extractor)
             ?: throw IllegalArgumentException("No audio track found in selected file.")
@@ -199,9 +208,147 @@ object AudioDecoder {
             extractor.release()
           } catch (_: Throwable) {
           }
+          try {
+            afd?.close()
+          } catch (_: Throwable) {
+          }
+          try {
+            pfd?.close()
+          } catch (_: Throwable) {
+          }
         }
       }
     }
+
+  /**
+   * Opens a MediaExtractor data source reliably across SAF document URIs, MediaStore URIs
+   * (including external_primary / SD card volumes), and file:// URIs on Android 8–16+.
+   */
+  private fun openExtractorDataSource(
+    context: Context,
+    uri: Uri,
+    extractor: MediaExtractor,
+  ): Pair<AssetFileDescriptor?, ParcelFileDescriptor?> {
+    val resolver = context.contentResolver
+    val candidates = buildCandidateUris(uri)
+    var lastError: Throwable? = null
+
+    for (candidate in candidates) {
+      // 1) AssetFileDescriptor — handles scoped storage MediaStore & SAF offsets cleanly.
+      try {
+        val afd = resolver.openAssetFileDescriptor(candidate, "r")
+        if (afd != null) {
+          try {
+            if (afd.declaredLength < 0L) {
+              extractor.setDataSource(afd.fileDescriptor)
+            } else {
+              extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.declaredLength)
+            }
+            return afd to null
+          } catch (t: Throwable) {
+            lastError = t
+            runCatching { afd.close() }
+          }
+        }
+      } catch (t: Throwable) {
+        lastError = t
+      }
+
+      // 2) ParcelFileDescriptor — works on some OEM ROMs where openAssetFileDescriptor fails.
+      try {
+        val pfd = resolver.openFileDescriptor(candidate, "r")
+        if (pfd != null) {
+          try {
+            extractor.setDataSource(pfd.fileDescriptor)
+            return null to pfd
+          } catch (t: Throwable) {
+            lastError = t
+            runCatching { pfd.close() }
+          }
+        }
+      } catch (t: Throwable) {
+        lastError = t
+      }
+
+      // 3) Direct context + Uri binding.
+      try {
+        extractor.setDataSource(context, candidate, null)
+        return null to null
+      } catch (t: Throwable) {
+        lastError = t
+      }
+
+      // 4) File path fallback for file:// URIs or readable MediaStore DATA paths.
+      if (candidate.scheme == "file" && !candidate.path.isNullOrBlank()) {
+        try {
+          val file = File(candidate.path!!)
+          if (file.canRead()) {
+            extractor.setDataSource(file.absolutePath)
+            return null to null
+          }
+        } catch (t: Throwable) {
+          lastError = t
+        }
+      }
+    }
+
+    // 5) Last resort for MediaStore URIs: query DATA path or copy-stream? Try DATA if readable.
+    val dataPath = resolveMediaStoreDataPath(context, uri)
+    if (dataPath != null) {
+      try {
+        val file = File(dataPath)
+        if (file.canRead()) {
+          extractor.setDataSource(file.absolutePath)
+          return null to null
+        }
+      } catch (t: Throwable) {
+        lastError = t
+      }
+    }
+
+    throw lastError
+      ?: IllegalStateException("Cannot open audio file. Check storage permission or re-scan library.")
+  }
+
+  private fun buildCandidateUris(uri: Uri): List<Uri> {
+    val list = ArrayList<Uri>(3)
+    list.add(uri)
+    val id = runCatching { ContentUris.parseId(uri) }.getOrNull()
+    if (id != null && uri.authority == MediaStore.AUTHORITY) {
+      val externalUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+      if (externalUri != uri) list.add(externalUri)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val primaryUri =
+          ContentUris.withAppendedId(
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            id,
+          )
+        if (primaryUri != uri && primaryUri != externalUri) list.add(primaryUri)
+      }
+    }
+    return list
+  }
+
+  @Suppress("DEPRECATION")
+  private fun resolveMediaStoreDataPath(context: Context, uri: Uri): String? {
+    if (uri.authority != MediaStore.AUTHORITY) return null
+    return runCatching {
+      context.contentResolver.query(
+        uri,
+        arrayOf(MediaStore.Audio.Media.DATA),
+        null,
+        null,
+        null,
+      )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val idx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+          if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+        } else {
+          null
+        }
+      }
+    }.getOrNull()
+  }
 
   private fun findFirstAudioTrack(extractor: MediaExtractor): Int? {
     for (i in 0 until extractor.trackCount) {

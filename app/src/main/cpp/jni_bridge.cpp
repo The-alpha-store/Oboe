@@ -146,6 +146,31 @@ Java_com_example_audio_NativeAudioEngine_nativeSetEq(
 }
 
 JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeSetEq10Band(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint deckIndex,
+    jint bandIndex,
+    jfloat gainDb
+) {
+    auto* engine = fromHandle(handle);
+    if (engine) engine->setEq10Band(deckIndex, bandIndex, gainDb);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeSetEq10Enabled(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint deckIndex,
+    jboolean enabled
+) {
+    auto* engine = fromHandle(handle);
+    if (engine) engine->setEq10Enabled(deckIndex, enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
 Java_com_example_audio_NativeAudioEngine_nativeSetFilter(
     JNIEnv* /*env*/,
     jobject /*thiz*/,

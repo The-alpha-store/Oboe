@@ -57,6 +57,8 @@ public:
     void setVolume(int32_t deckIndex, float volume) noexcept;
     void setPitch(int32_t deckIndex, float rate) noexcept;
     void setEq(int32_t deckIndex, float lowDb, float midDb, float highDb) noexcept;
+    void setEq10Band(int32_t deckIndex, int32_t bandIndex, float gainDb) noexcept;
+    void setEq10Enabled(int32_t deckIndex, bool enabled) noexcept;
     void setFilter(int32_t deckIndex, float amount) noexcept;
     void setStems(int32_t deckIndex, bool vocals, bool drums, bool bass, bool melody) noexcept;
     void setLoopRangeMs(int32_t deckIndex, double startMs, double endMs, bool enabled) noexcept;

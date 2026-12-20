@@ -89,6 +89,22 @@ object MeshBuilder {
     return GlMesh(v, idx)
   }
 
+  /**
+   * Upright quad facing +Z with UVs aligned to Android Bitmap texImage2D (v=0 top, v=1 bottom).
+   */
+  fun createScreenQuad(width: Float, height: Float): GlMesh {
+    val hw = width * 0.5f
+    val hh = height * 0.5f
+    val v = floatArrayOf(
+      -hw, -hh, 0f, 0f, 0f, 1f, 0f, 1f,
+      hw, -hh, 0f, 0f, 0f, 1f, 1f, 1f,
+      hw, hh, 0f, 0f, 0f, 1f, 1f, 0f,
+      -hw, hh, 0f, 0f, 0f, 1f, 0f, 0f,
+    )
+    val idx = shortArrayOf(0, 1, 2, 0, 2, 3)
+    return GlMesh(v, idx)
+  }
+
   fun createBox(w: Float, h: Float, d: Float): GlMesh {
     val x = w * 0.5f
     val y = h * 0.5f

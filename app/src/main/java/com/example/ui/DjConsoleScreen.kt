@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,6 +58,7 @@ import com.example.gl.Turntable3DStageView
 import com.example.ui.components.CenterMixerPanel
 import com.example.ui.components.DeckPanel
 import com.example.ui.components.FxStripOverlay
+import com.example.ui.components.GraphicEqOverlay
 import com.example.ui.components.LibraryOverlayDrawer
 import com.example.ui.components.SamplerPadOverlay
 import com.example.ui.components.SettingsDialog
@@ -96,12 +98,19 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
   var showLibrarySheet by remember { mutableStateOf(false) }
   var showSettingsDialog by remember { mutableStateOf(false) }
   var showFxStrip by remember { mutableStateOf(false) }
+  var showEqOverlay by remember { mutableStateOf(false) }
   var showSampler by remember { mutableStateOf(false) }
   var pendingImportPadIndex by remember { mutableStateOf<Int?>(null) }
 
   val pickDeckALauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
       if (uri != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
         viewModel.loadTrack(context, NativeAudioEngine.DECK_A, uri)
       }
     }
@@ -109,6 +118,12 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
   val pickDeckBLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
       if (uri != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
         viewModel.loadTrack(context, NativeAudioEngine.DECK_B, uri)
       }
     }
@@ -118,6 +133,12 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       val padIdx = pendingImportPadIndex
       pendingImportPadIndex = null
       if (uri != null && padIdx != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
         viewModel.importCustomSampleForPad(context, padIdx, uri)
       }
     }
@@ -239,9 +260,9 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
               modifier = Modifier.weight(1f),
             )
 
-            // Center glass dock: compact crossfader + FX / PAD / STEMS pills
+            // Center glass dock: compact crossfader + EQ / FX / PAD / FADE pills
             Column(
-              modifier = Modifier.width(196.dp),
+              modifier = Modifier.width(214.dp),
               horizontalAlignment = Alignment.CenterHorizontally,
               verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -249,22 +270,32 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
+                GlassActionPill("EQ", showEqOverlay || uiState.deckA.eq10Enabled || uiState.deckB.eq10Enabled, DeckACyan) {
+                  showEqOverlay = !showEqOverlay
+                  if (showEqOverlay) {
+                    showFxStrip = false
+                    showSampler = false
+                  }
+                }
                 GlassActionPill("FX", showFxStrip || uiState.hasAnyFxActive, DeckACyan) {
                   showFxStrip = !showFxStrip
-                  if (showFxStrip) showSampler = false
+                  if (showFxStrip) {
+                    showSampler = false
+                    showEqOverlay = false
+                  }
                 }
                 GlassActionPill("PAD", showSampler, DeckBAmber) {
                   showSampler = !showSampler
-                  if (showSampler) showFxStrip = false
+                  if (showSampler) {
+                    showFxStrip = false
+                    showEqOverlay = false
+                  }
                 }
                 GlassActionPill(
-                  label = if (uiState.deckA.isSplittingStems) "..." else "STEMS",
-                  active = uiState.deckA.stemsMlReady || uiState.deckB.stemsMlReady,
-                  accent = DeckACyan,
-                  onClick = {
-                    if (uiState.deckA.isLoaded) viewModel.triggerStemSplit(context, NativeAudioEngine.DECK_A)
-                    else if (uiState.deckB.isLoaded) viewModel.triggerStemSplit(context, NativeAudioEngine.DECK_B)
-                  },
+                  label = if (uiState.autoFadeActive) "..." else "FADE",
+                  active = uiState.autoFadeActive,
+                  accent = DeckBAmber,
+                  onClick = viewModel::triggerAutoFade,
                 )
               }
               Row(
@@ -360,6 +391,8 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             onHotCueReleaseSlip = { viewModel.onHotCueReleaseSlip(NativeAudioEngine.DECK_A) },
             onToggleHeadphoneCue = { viewModel.toggleHeadphoneCue(NativeAudioEngine.DECK_A) },
             onSplitStems = { viewModel.triggerStemSplit(context, NativeAudioEngine.DECK_A) },
+            onPitchBend = { delta -> viewModel.setPitchBend(NativeAudioEngine.DECK_A, delta) },
+            onSeekFraction = { frac -> viewModel.onSeekCommit(NativeAudioEngine.DECK_A, frac) },
             modifier = Modifier.weight(1f).fillMaxHeight(),
           )
 
@@ -426,15 +459,34 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             },
             fxOpen = showFxStrip,
             fxActive = uiState.hasAnyFxActive,
+            eqOpen = showEqOverlay,
+            eqActive = uiState.deckA.eq10Enabled || uiState.deckB.eq10Enabled,
             samplerOpen = showSampler,
+            autoFadeActive = uiState.autoFadeActive,
+            autoFadeDurationSec = uiState.autoFadeDurationSec,
             onToggleFx = {
               showFxStrip = !showFxStrip
-              if (showFxStrip) showSampler = false
+              if (showFxStrip) {
+                showSampler = false
+                showEqOverlay = false
+              }
+            },
+            onToggleEq = {
+              showEqOverlay = !showEqOverlay
+              if (showEqOverlay) {
+                showFxStrip = false
+                showSampler = false
+              }
             },
             onToggleSampler = {
               showSampler = !showSampler
-              if (showSampler) showFxStrip = false
+              if (showSampler) {
+                showFxStrip = false
+                showEqOverlay = false
+              }
             },
+            onAutoFade = viewModel::triggerAutoFade,
+            onCycleAutoFadeDuration = viewModel::cycleAutoFadeDuration,
             modifier = Modifier.width(126.dp).fillMaxHeight(),
           )
 
@@ -478,6 +530,8 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             onHotCueReleaseSlip = { viewModel.onHotCueReleaseSlip(NativeAudioEngine.DECK_B) },
             onToggleHeadphoneCue = { viewModel.toggleHeadphoneCue(NativeAudioEngine.DECK_B) },
             onSplitStems = { viewModel.triggerStemSplit(context, NativeAudioEngine.DECK_B) },
+            onPitchBend = { delta -> viewModel.setPitchBend(NativeAudioEngine.DECK_B, delta) },
+            onSeekFraction = { frac -> viewModel.onSeekCommit(NativeAudioEngine.DECK_B, frac) },
             modifier = Modifier.weight(1f).fillMaxHeight(),
           )
         }
@@ -516,6 +570,7 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       onBpmFilterChange = viewModel::onBpmFilterChange,
       onKeyFilterChange = viewModel::onKeyFilterChange,
       onToggleMatchFilter = viewModel::onToggleMatchFilter,
+      onToggleSortAZ = viewModel::toggleLibrarySortAZ,
       onScanRequest = { viewModel.scanDeviceLibrary(context) },
       onLoadToA = { track ->
         viewModel.loadTrackFromLibrary(context, NativeAudioEngine.DECK_A, track)
@@ -548,6 +603,18 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       onSetParam = viewModel::setFxParam,
       onSetBeatDiv = viewModel::setFxBeatDivision,
       onDismiss = { showFxStrip = false },
+      modifier = Modifier.align(Alignment.BottomCenter),
+    )
+
+    // Translucent slide-up Dual 10-Band Graphic Equalizer overlay.
+    GraphicEqOverlay(
+      visible = showEqOverlay,
+      deckA = uiState.deckA,
+      deckB = uiState.deckB,
+      onSetEnabled = viewModel::setEq10Enabled,
+      onSetBand = viewModel::setEq10Band,
+      onApplyPreset = viewModel::applyEq10Preset,
+      onDismiss = { showEqOverlay = false },
       modifier = Modifier.align(Alignment.BottomCenter),
     )
 

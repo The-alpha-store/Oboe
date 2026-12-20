@@ -331,6 +331,18 @@ class NativeAudioEngine {
     }
   }
 
+  fun setEq10Band(deckIndex: Int, bandIndex: Int, gainDb: Float) {
+    if (nativeHandle != 0L) {
+      nativeSetEq10Band(nativeHandle, deckIndex, bandIndex.coerceIn(0, 9), gainDb.coerceIn(-12f, 12f))
+    }
+  }
+
+  fun setEq10Enabled(deckIndex: Int, enabled: Boolean) {
+    if (nativeHandle != 0L) {
+      nativeSetEq10Enabled(nativeHandle, deckIndex, enabled)
+    }
+  }
+
   fun setFilter(deckIndex: Int, amount: Float) {
     if (nativeHandle != 0L) {
       nativeSetFilter(nativeHandle, deckIndex, amount.coerceIn(-1f, 1f))
@@ -475,6 +487,17 @@ class NativeAudioEngine {
     lowDb: Float,
     midDb: Float,
     highDb: Float,
+  )
+  private external fun nativeSetEq10Band(
+    handle: Long,
+    deckIndex: Int,
+    bandIndex: Int,
+    gainDb: Float,
+  )
+  private external fun nativeSetEq10Enabled(
+    handle: Long,
+    deckIndex: Int,
+    enabled: Boolean,
   )
   private external fun nativeSetFilter(handle: Long, deckIndex: Int, amount: Float)
   private external fun nativeSetCrossfader(handle: Long, value: Float)

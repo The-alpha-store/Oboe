@@ -122,6 +122,16 @@ void Deck::setEq(float lowDb, float midDb, float highDb) noexcept {
     eqHighDb_.store(std::clamp(highDb, -24.0f, 6.0f), std::memory_order_relaxed);
 }
 
+void Deck::setEq10Band(int32_t bandIndex, float gainDb) noexcept {
+    if (bandIndex >= 0 && bandIndex < kEq10BandCount) {
+        eq10Db_[bandIndex].store(std::clamp(gainDb, -12.0f, 12.0f), std::memory_order_relaxed);
+    }
+}
+
+void Deck::setEq10Enabled(bool enabled) noexcept {
+    eq10Enabled_.store(enabled, std::memory_order_relaxed);
+}
+
 void Deck::setFilter(float amount) noexcept {
     filterKnob_.store(std::clamp(amount, -1.0f, 1.0f), std::memory_order_relaxed);
 }
@@ -267,6 +277,27 @@ void Deck::updateDspIfNeeded(float sampleRate) noexcept {
         highShelf_.setHighShelf(sampleRate, 4000.0f, 0.707f, highDb);
         cachedHighDb_ = highDb;
     }
+    static constexpr float kEq10Freqs[kEq10BandCount] = {
+        31.0f, 63.0f, 125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f
+    };
+    const bool eq10On = eq10Enabled_.load(std::memory_order_relaxed);
+    const bool eq10ModeChanged = (eq10On != cachedEq10Enabled_);
+    for (int32_t b = 0; b < kEq10BandCount; ++b) {
+        const float db = eq10On ? eq10Db_[b].load(std::memory_order_relaxed) : 0.0f;
+        if (srChanged || eq10ModeChanged || std::fabs(db - cachedEq10Db_[b]) > 0.03f) {
+            if (!eq10On || std::fabs(db) < 0.05f) {
+                eq10Bands_[b].setBypass();
+            } else if (b == 0) {
+                eq10Bands_[b].setLowShelf(sampleRate, kEq10Freqs[b], 0.8f, db);
+            } else if (b == kEq10BandCount - 1) {
+                eq10Bands_[b].setHighShelf(sampleRate, kEq10Freqs[b], 0.8f, db);
+            } else {
+                eq10Bands_[b].setPeakingEQ(sampleRate, kEq10Freqs[b], 1.41f, db);
+            }
+            cachedEq10Db_[b] = db;
+        }
+    }
+    cachedEq10Enabled_ = eq10On;
     if (srChanged || std::fabs(filterKnob - cachedFilterKnob_) > 0.002f) {
         constexpr float kDeadzone = 0.025f;
         if (std::fabs(filterKnob) <= kDeadzone) {
@@ -330,6 +361,9 @@ void Deck::processAdd(
         lowShelf_.reset();
         midPeak_.reset();
         highShelf_.reset();
+        for (int32_t b = 0; b < kEq10BandCount; ++b) {
+            eq10Bands_[b].reset();
+        }
         djFilter_.reset();
         stemBassCut_.reset();
         stemVocalCut_.reset();
@@ -480,10 +514,15 @@ void Deck::processAdd(
         stemDrumsCut_.processStereo(sampleL, sampleR);
         stemMelodyCut_.processStereo(sampleL, sampleR);
 
-        // 3-band EQ -> Resonant DJ filter -> Real-time FX chain.
+        // 3-band EQ -> Optional 10-band Graphic EQ -> Resonant DJ filter -> Real-time FX chain.
         lowShelf_.processStereo(sampleL, sampleR);
         midPeak_.processStereo(sampleL, sampleR);
         highShelf_.processStereo(sampleL, sampleR);
+        if (cachedEq10Enabled_) {
+            for (int32_t b = 0; b < kEq10BandCount; ++b) {
+                eq10Bands_[b].processStereo(sampleL, sampleR);
+            }
+        }
         djFilter_.processStereo(sampleL, sampleR);
         fx_.processStereo(sampleL, sampleR, sr);
 

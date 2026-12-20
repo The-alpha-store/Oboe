@@ -55,9 +55,16 @@ fun CenterMixerPanel(
   onCrossfaderChange: (Float) -> Unit,
   fxOpen: Boolean = false,
   fxActive: Boolean = false,
+  eqOpen: Boolean = false,
+  eqActive: Boolean = false,
   samplerOpen: Boolean = false,
+  autoFadeActive: Boolean = false,
+  autoFadeDurationSec: Int = 6,
   onToggleFx: () -> Unit = {},
+  onToggleEq: () -> Unit = {},
   onToggleSampler: () -> Unit = {},
+  onAutoFade: () -> Unit = {},
+  onCycleAutoFadeDuration: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   BoxWithConstraints(
@@ -82,14 +89,34 @@ fun CenterMixerPanel(
       verticalArrangement = Arrangement.SpaceBetween,
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-      // Channel headers A | [FX] [PAD] | B
+      // Channel headers A | [EQ] [FX] [PAD] | B
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text("A", style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp, lineHeight = 14.sp), color = DeckACyan)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(2.5.dp), verticalAlignment = Alignment.CenterVertically) {
+          Surface(
+            onClick = onToggleEq,
+            shape = RoundedCornerShape(4.dp),
+            color =
+              when {
+                eqOpen -> DeckACyan
+                eqActive -> DeckACyan.copy(alpha = 0.25f)
+                else -> ControlWell
+              },
+            border = BorderStroke(0.8.dp, if (eqOpen || eqActive) DeckACyan else HairlineBorder),
+            modifier = Modifier.height(18.dp).testTag("toggle_eq10_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+              Text(
+                text = "EQ",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp),
+                color = if (eqOpen) ConsoleBackground else if (eqActive) DeckACyan else TextMuted,
+              )
+            }
+          }
           Surface(
             onClick = onToggleFx,
             shape = RoundedCornerShape(4.dp),
@@ -102,10 +129,10 @@ fun CenterMixerPanel(
             border = BorderStroke(0.8.dp, if (fxOpen || fxActive) DeckACyan else HairlineBorder),
             modifier = Modifier.height(18.dp).testTag("toggle_fx_strip_button"),
           ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
               Text(
                 text = "FX",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp),
                 color = if (fxOpen) ConsoleBackground else if (fxActive) DeckACyan else TextMuted,
               )
             }
@@ -117,10 +144,10 @@ fun CenterMixerPanel(
             border = BorderStroke(0.8.dp, if (samplerOpen) DeckBAmber else HairlineBorder),
             modifier = Modifier.height(18.dp).testTag("toggle_sampler_button"),
           ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 5.dp)) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
               Text(
                 text = "PAD",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp),
                 color = if (samplerOpen) ConsoleBackground else TextMuted,
               )
             }
@@ -231,13 +258,45 @@ fun CenterMixerPanel(
         Text("B", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp), color = DeckBAmber)
       }
 
-      Spacer(modifier = Modifier.height(1.dp))
-      Text(
-        text = "EQUAL POWER",
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, lineHeight = 7.sp),
-        color = TextMuted,
-        maxLines = 1,
-      )
+      Spacer(modifier = Modifier.height(2.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth().height(17.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Surface(
+          onClick = onAutoFade,
+          shape = RoundedCornerShape(4.dp),
+          color = if (autoFadeActive) DeckBAmber else ControlWell,
+          border = BorderStroke(0.8.dp, if (autoFadeActive) DeckBAmber else HairlineBorder),
+          modifier = Modifier.weight(1f).fillMaxHeight().testTag("auto_fade_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Text(
+              text = if (autoFadeActive) "FADING..." else "AUTO FADE",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp),
+              color = if (autoFadeActive) ConsoleBackground else TextMuted,
+              maxLines = 1,
+            )
+          }
+        }
+        Surface(
+          onClick = onCycleAutoFadeDuration,
+          shape = RoundedCornerShape(4.dp),
+          color = ControlWell,
+          border = BorderStroke(0.8.dp, HairlineSubtle),
+          modifier = Modifier.width(26.dp).fillMaxHeight().testTag("auto_fade_duration_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Text(
+              text = "${autoFadeDurationSec}s",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp),
+              color = DeckBAmber,
+              maxLines = 1,
+            )
+          }
+        }
+      }
     }
   }
 }

@@ -112,10 +112,14 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
   private var counterweightMesh: GlMesh? = null
   private var headshellMesh: GlMesh? = null
   private var tonearmTubeMesh: GlMesh? = null
+  private var lcdBezelMesh: GlMesh? = null
+  private var lcdQuadMesh: GlMesh? = null
 
-  // Dynamic Center Label Textures
+  // Dynamic Center Label & Rear LCD Textures
   private var labelTexA: LabelTextureRenderer? = null
   private var labelTexB: LabelTextureRenderer? = null
+  private var lcdTexA: LcdScreenTextureRenderer? = null
+  private var lcdTexB: LcdScreenTextureRenderer? = null
 
   // Colors
   private val cyanVec = floatArrayOf(0.0f, 0.898f, 1.0f)
@@ -211,8 +215,8 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     floorProg = GlShaders.compileProgram(GlShaders.FLOOR_VS, GlShaders.FLOOR_FS)
 
     floorMesh = MeshBuilder.createFloorQuad(10.0f)
-    plinthMesh = MeshBuilder.createBox(2.26f, 0.14f, 2.18f)
-    bridgeMesh = MeshBuilder.createBox(0.56f, 0.11f, 2.12f)
+    plinthMesh = MeshBuilder.createBox(2.26f, 0.14f, 2.38f)
+    bridgeMesh = MeshBuilder.createBox(0.56f, 0.11f, 2.32f)
     platterBaseMesh = MeshBuilder.createCylinder(PLATTER_RADIUS + 0.02f, 0.08f, 64)
     vinylDiscMesh = MeshBuilder.createDisc(PLATTER_RADIUS, 64)
     labelDiscMesh = MeshBuilder.createDisc(PLATTER_RADIUS * 0.415f, 48)
@@ -236,8 +240,13 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
         tubeSegs = 10,
       )
 
+    lcdBezelMesh = MeshBuilder.createBox(1.94f, 0.48f, 0.09f)
+    lcdQuadMesh = MeshBuilder.createScreenQuad(1.82f, 0.39f)
+
     labelTexA = LabelTextureRenderer(Color.parseColor("#00E5FF"), "A")
     labelTexB = LabelTextureRenderer(Color.parseColor("#FF9100"), "B")
+    lcdTexA = LcdScreenTextureRenderer(Color.parseColor("#00E5FF"), "A")
+    lcdTexB = LcdScreenTextureRenderer(Color.parseColor("#FF9100"), "B")
     startTimeMs = System.currentTimeMillis()
   }
 
@@ -297,7 +306,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     // 2. Center mixer bridge
     drawMetallicBox(
       mesh = bridgeMesh,
-      tx = 0f, ty = 0.09f, tz = 0f,
+      tx = 0f, ty = 0.09f, tz = -0.08f,
       baseColor = floatArrayOf(0.08f, 0.10f, 0.13f),
       accent = floatArrayOf(0.65f, 0.72f, 0.85f),
       brushed = true,
@@ -306,8 +315,8 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     )
 
     // 3. Deck A (Cyan) & Deck B (Amber) floating turntables
-    drawTurntable(DECK_A_X, s.deckA, cyanVec, labelTexA, timeSec, s.bassRms, s.ecoQuality)
-    drawTurntable(DECK_B_X, s.deckB, amberVec, labelTexB, timeSec, s.bassRms, s.ecoQuality)
+    drawTurntable(DECK_A_X, s.deckA, cyanVec, labelTexA, lcdTexA, timeSec, s.bassRms, s.ecoQuality)
+    drawTurntable(DECK_B_X, s.deckB, amberVec, labelTexB, lcdTexB, timeSec, s.bassRms, s.ecoQuality)
   }
 
   private fun drawFloor(timeSec: Float, bass: Float, mid: Float, eco: Boolean) {
@@ -329,6 +338,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     deck: Deck3DSnapshot,
     accent: FloatArray,
     labelTex: LabelTextureRenderer?,
+    lcdTex: LcdScreenTextureRenderer?,
     timeSec: Float,
     bass: Float,
     eco: Boolean,
@@ -337,7 +347,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     val floatY = if (eco) 0f else sin(timeSec * 1.4f + (if (deckX < 0f) 0f else 1.5f)) * 0.012f
     drawMetallicBox(
       mesh = plinthMesh,
-      tx = deckX, ty = 0.12f + floatY, tz = 0f,
+      tx = deckX, ty = 0.12f + floatY, tz = -0.08f,
       baseColor = floatArrayOf(0.09f, 0.11f, 0.15f),
       accent = accent,
       brushed = true,
@@ -420,8 +430,61 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     // Articulated 3D metallic S-tonearm (pivots inward with progress, lifts when paused)
     drawTonearm(deckX, floatY, deck, accent, bass, eco)
 
+    // Angled backlit rear LCD deck readout screen
+    drawDeckLcd(deckX, floatY, deck, lcdTex, accent, bass, eco)
+
     // Floating 3D Holographic Stem Rings (4 segmented glowing arcs: Vocals, Drums, Bass, Melody)
     drawHolographicStemRings(deckX, floatY, deck, timeSec, bass, eco)
+  }
+
+  private fun drawDeckLcd(
+    deckX: Float,
+    floatY: Float,
+    deck: Deck3DSnapshot,
+    lcdTex: LcdScreenTextureRenderer?,
+    accent: FloatArray,
+    bass: Float,
+    eco: Boolean,
+  ) {
+    val bezel = lcdBezelMesh ?: return
+    val quad = lcdQuadMesh ?: return
+
+    Matrix.setIdentityM(tmpMatrix, 0)
+    Matrix.translateM(tmpMatrix, 0, deckX, 0.39f + floatY, -1.16f)
+    Matrix.rotateM(tmpMatrix, 0, -26f, 1f, 0f, 0f)
+
+    drawMetallicWithModel(
+      mesh = bezel,
+      model = tmpMatrix,
+      baseColor = floatArrayOf(0.06f, 0.08f, 0.11f),
+      accent = accent,
+      metallic = 0.78f,
+      roughness = 0.30f,
+      brushed = true,
+      bass = bass,
+      eco = eco,
+    )
+
+    if (lcdTex != null) {
+      lcdTex.updateIfNeeded(
+        title = deck.title,
+        bpm = deck.bpm,
+        key = deck.musicalKey,
+        progress = deck.progressFraction,
+        remainingSec = deck.remainingSeconds,
+        isLoaded = deck.isLoaded,
+      )
+      val texId = lcdTex.ensureTexture()
+      val screenModel = FloatArray(16)
+      Matrix.translateM(screenModel, 0, tmpMatrix, 0, 0f, 0f, 0.048f)
+      Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, screenModel, 0)
+      GLES30.glUseProgram(texProg)
+      GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(texProg, "uMvp"), 1, false, mvpMatrix, 0)
+      GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+      GLES30.glUniform1i(GLES30.glGetUniformLocation(texProg, "uTex"), 0)
+      quad.draw()
+    }
   }
 
   private fun drawTonearm(

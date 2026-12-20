@@ -31,6 +31,9 @@ public:
     void setVolume(float volume) noexcept;
     void setPitch(float rate) noexcept;
     void setEq(float lowDb, float midDb, float highDb) noexcept;
+    static constexpr int32_t kEq10BandCount = 10;
+    void setEq10Band(int32_t bandIndex, float gainDb) noexcept;
+    void setEq10Enabled(bool enabled) noexcept;
     void setFilter(float amount) noexcept;
     void setStems(bool vocals, bool drums, bool bass, bool melody) noexcept;
 
@@ -108,6 +111,8 @@ private:
     std::atomic<float> eqLowDb_{0.0f};
     std::atomic<float> eqMidDb_{0.0f};
     std::atomic<float> eqHighDb_{0.0f};
+    std::atomic<bool> eq10Enabled_{false};
+    std::atomic<float> eq10Db_[kEq10BandCount]{};
     std::atomic<float> filterKnob_{0.0f}; // -1.0 = LPF, 0.0 = flat, +1.0 = HPF
 
     // 4-stem EQ approximation flags (true = active/heard, false = muted/attenuated).
@@ -144,12 +149,15 @@ private:
     float cachedLowDb_ = 0.0f;
     float cachedMidDb_ = 0.0f;
     float cachedHighDb_ = 0.0f;
+    bool cachedEq10Enabled_ = false;
+    float cachedEq10Db_[kEq10BandCount]{};
     float cachedFilterKnob_ = 0.0f;
     uint8_t cachedStemMask_ = 0x0F;
 
     BiquadFilter lowShelf_;
     BiquadFilter midPeak_;
     BiquadFilter highShelf_;
+    BiquadFilter eq10Bands_[kEq10BandCount];
     BiquadFilter djFilter_;
     // Lightweight stem EQ approximation filters (bypassed when all stems are enabled).
     BiquadFilter stemBassCut_;

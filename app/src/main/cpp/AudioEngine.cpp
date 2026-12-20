@@ -227,6 +227,18 @@ void AudioEngine::setEq(int32_t deckIndex, float lowDb, float midDb, float highD
     }
 }
 
+void AudioEngine::setEq10Band(int32_t deckIndex, int32_t bandIndex, float gainDb) noexcept {
+    if (deckIndex >= 0 && deckIndex < kDeckCount) {
+        decks_[deckIndex].setEq10Band(bandIndex, gainDb);
+    }
+}
+
+void AudioEngine::setEq10Enabled(int32_t deckIndex, bool enabled) noexcept {
+    if (deckIndex >= 0 && deckIndex < kDeckCount) {
+        decks_[deckIndex].setEq10Enabled(enabled);
+    }
+}
+
 void AudioEngine::setFilter(int32_t deckIndex, float amount) noexcept {
     if (deckIndex >= 0 && deckIndex < kDeckCount) {
         decks_[deckIndex].setFilter(amount);

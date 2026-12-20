@@ -61,6 +61,19 @@ enum class BpmFilter(val label: String) {
   }
 }
 
+enum class Eq10Preset(val label: String, val gainsDb: List<Float>) {
+  FLAT("Flat", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+  CLUB("Club", listOf(4f, 5f, 3.5f, 1f, -1f, -0.5f, 1.5f, 3f, 3.5f, 2f)),
+  BASS_BOOST("Bass Boost", listOf(7f, 6.5f, 5f, 2.5f, 0.5f, 0f, 0f, 0f, 0.5f, 0f)),
+  ELECTRONIC("Electronic", listOf(5.5f, 4.5f, 1.5f, -1f, -2f, 1.5f, 3f, 4f, 4.5f, 5f)),
+  HIP_HOP("Hip-Hop", listOf(6f, 5f, 2f, 2.5f, -1f, -0.5f, 1.5f, 1f, 2.5f, 3.5f)),
+  VOCAL("Vocal", listOf(-2f, -1.5f, -0.5f, 1.5f, 4f, 4.5f, 3f, 1f, -0.5f, -1.5f)),
+  TREBLE("Treble", listOf(-1f, -0.5f, 0f, 0f, 0.5f, 1.5f, 3.5f, 5f, 6f, 6.5f)),
+  SOFT("Soft", listOf(2f, 1.5f, 0.5f, -0.5f, -1f, -1.5f, -2f, -2f, -1.5f, -1f)),
+}
+
+val EQ_10_BAND_LABELS = listOf("31Hz", "63Hz", "125Hz", "250Hz", "500Hz", "1KHz", "2KHz", "4KHz", "8KHz", "16KHz")
+
 data class DeckUiState(
   val deckIndex: Int,
   val label: String,
@@ -118,6 +131,11 @@ data class DeckUiState(
   val stemSplitProgress: Float = 0f,
   val isSplittingStems: Boolean = false,
   val stemsMlReady: Boolean = false,
+  // 10-band Graphic EQ + momentary Pitch Bend
+  val eq10Enabled: Boolean = false,
+  val eq10Bands: List<Float> = Eq10Preset.FLAT.gainsDb,
+  val eq10Preset: Eq10Preset = Eq10Preset.FLAT,
+  val pitchBendDelta: Float = 0f,
 ) {
   val isLoaded: Boolean get() = trackName != null
   val effectiveBpm: Float? get() = bpm?.let { it * pitchRate }
@@ -179,7 +197,11 @@ data class DeckUiState(
       headphoneCue == other.headphoneCue &&
       stemSplitProgress == other.stemSplitProgress &&
       isSplittingStems == other.isSplittingStems &&
-      stemsMlReady == other.stemsMlReady
+      stemsMlReady == other.stemsMlReady &&
+      eq10Enabled == other.eq10Enabled &&
+      eq10Bands == other.eq10Bands &&
+      eq10Preset == other.eq10Preset &&
+      pitchBendDelta == other.pitchBendDelta
   }
 
   override fun hashCode(): Int {
@@ -212,6 +234,7 @@ data class LibraryUiState(
   val filteredTracks: List<TrackEntity> = emptyList(),
   val availableKeys: List<String> = emptyList(),
   val statusMessage: String? = null,
+  val sortAlphabetically: Boolean = false,
 )
 
 data class DjConsoleUiState(
@@ -245,6 +268,9 @@ data class DjConsoleUiState(
   val cueMasterMix: Float = 0.35f,
   val cameraPreset: CameraPreset = CameraPreset.DJ,
   val eco3DQuality: Boolean = false,
+  // Auto-Fade crossfader transition controls
+  val autoFadeActive: Boolean = false,
+  val autoFadeDurationSec: Int = 6,
 ) {
   val areKeysHarmonic: Boolean
     get() = CamelotWheel.areCompatible(deckA.musicalKey, deckB.musicalKey)
@@ -300,6 +326,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
   private val _bpmFilter = MutableStateFlow(BpmFilter.ALL)
   private val _keyFilter = MutableStateFlow<String?>(null)
   private val _matchFilterEnabled = MutableStateFlow(false)
+  private val _sortAZ = MutableStateFlow(false)
   private val _isScanning = MutableStateFlow(false)
   private val _scanStatus = MutableStateFlow<String?>(null)
   private val _sessionHistory = MutableStateFlow<List<SessionHistoryEntity>>(emptyList())
@@ -311,15 +338,15 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
   val libraryUiState: StateFlow<LibraryUiState> =
     combine(
       _allTracks,
-      combine(_searchQuery, _bpmFilter, _keyFilter, _matchFilterEnabled) { q, b, k, m ->
-        LibraryFilterTuple(q, b, k, m)
+      combine(_searchQuery, _bpmFilter, _keyFilter, _matchFilterEnabled, _sortAZ) { q, b, k, m, az ->
+        LibraryFilterTuple(q, b, k, m, az)
       },
       combine(_isScanning, _scanStatus) { s, m -> s to m },
       _uiState,
     ) { tracks, filter, scanState, console ->
       val refDeck = selectReferenceDeck(console)
       val trimmed = filter.query.trim().lowercase()
-      val filtered =
+      val filteredRaw =
         tracks.filter { track ->
           val matchesQuery =
             trimmed.isEmpty() ||
@@ -339,6 +366,8 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 ))
           matchesQuery && matchesBpm && matchesKey && matchesHarmonic
         }
+      val filtered =
+        if (filter.sortAZ) filteredRaw.sortedBy { it.title.lowercase() } else filteredRaw
       val availableKeys =
         tracks.mapNotNull { it.musicalKey }.distinct().sortedBy { key ->
           val num = key.dropLast(1).toIntOrNull() ?: 99
@@ -359,6 +388,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         filteredTracks = filtered,
         availableKeys = availableKeys,
         statusMessage = scanState.second,
+        sortAlphabetically = filter.sortAZ,
       )
     }.stateIn(
       scope = viewModelScope,
@@ -371,6 +401,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     val bpmFilter: BpmFilter,
     val keyFilter: String?,
     val matchEnabled: Boolean,
+    val sortAZ: Boolean,
   )
 
   private fun selectReferenceDeck(state: DjConsoleUiState): DeckRef? {
@@ -390,6 +421,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
 
   private var telemetryJob: Job? = null
   private var recordingJob: Job? = null
+  private var autoFadeJob: Job? = null
   private var activeRecorder: MixRecorder? = null
   private val loadJobs = arrayOfNulls<Job>(2)
   private val analysisJobs = arrayOfNulls<Job>(2)
@@ -865,6 +897,10 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     _matchFilterEnabled.value = !_matchFilterEnabled.value
   }
 
+  fun toggleLibrarySortAZ() {
+    _sortAZ.value = !_sortAZ.value
+  }
+
   // ---- Track Loading & Offline Background Analysis ----
 
   fun loadTrackFromLibrary(context: Context, deckIndex: Int, track: TrackEntity) {
@@ -951,11 +987,20 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
             }
           }
           .onFailure { err ->
+            val deckLabel = if (deckIndex == NativeAudioEngine.DECK_A) "A" else "B"
+            val reason =
+              when (err) {
+                is SecurityException -> "Permission denied — re-scan Library or pick from storage"
+                else -> err.message ?: "Unsupported or unreadable audio file"
+              }
             updateDeck(deckIndex) {
               it.copy(
                 isLoading = false,
-                errorMessage = err.message ?: "Unsupported or unreadable audio file",
+                errorMessage = reason,
               )
+            }
+            _uiState.update {
+              it.copy(infoBannerMessage = "Deck $deckLabel load failed: $reason")
             }
           }
       }
@@ -1495,9 +1540,103 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setCrossfader(value: Float) {
+    if (autoFadeJob?.isActive == true) {
+      autoFadeJob?.cancel()
+      autoFadeJob = null
+    }
     val snapped = snapZero(value, -1f, 1f, 0.025f)
     audioEngine?.setCrossfader(snapped)
-    _uiState.update { it.copy(crossfader = snapped) }
+    _uiState.update { it.copy(crossfader = snapped, autoFadeActive = false) }
+  }
+
+  // ---- Auto-Fade Crossfader Transition ----
+
+  fun cycleAutoFadeDuration() {
+    val options = listOf(2, 4, 6, 8, 12)
+    _uiState.update { state ->
+      val idx = options.indexOf(state.autoFadeDurationSec)
+      val next = options[(idx + 1) % options.size]
+      state.copy(autoFadeDurationSec = next)
+    }
+  }
+
+  fun triggerAutoFade() {
+    if (autoFadeJob?.isActive == true) {
+      autoFadeJob?.cancel()
+      autoFadeJob = null
+      _uiState.update { it.copy(autoFadeActive = false) }
+      return
+    }
+    val current = _uiState.value
+    val startXf = current.crossfader
+    val targetXf = if (startXf >= 0f) -1f else 1f
+    val targetDeckIdx = if (targetXf < 0f) NativeAudioEngine.DECK_A else NativeAudioEngine.DECK_B
+    val targetDeck = getDeck(targetDeckIdx)
+    if (targetDeck.isLoaded && !targetDeck.isPlaying) {
+      audioEngine?.setPlaying(targetDeckIdx, true)
+      updateDeck(targetDeckIdx) { it.copy(isPlaying = true) }
+    }
+    val durationMs = current.autoFadeDurationSec.coerceIn(2, 12) * 1000L
+    _uiState.update { it.copy(autoFadeActive = true) }
+    autoFadeJob =
+      viewModelScope.launch {
+        val stepMs = 25L
+        val steps = (durationMs / stepMs).coerceAtLeast(1L)
+        for (i in 1..steps) {
+          val t = i.toFloat() / steps.toFloat()
+          val smooth = t * t * (3f - 2f * t)
+          val xf = startXf + (targetXf - startXf) * smooth
+          audioEngine?.setCrossfader(xf)
+          _uiState.update { it.copy(crossfader = xf) }
+          delay(stepMs)
+        }
+        audioEngine?.setCrossfader(targetXf)
+        _uiState.update { it.copy(crossfader = targetXf, autoFadeActive = false) }
+        autoFadeJob = null
+      }
+  }
+
+  // ---- 10-Band Graphic Equalizer ----
+
+  fun setEq10Enabled(deckIndex: Int, enabled: Boolean) {
+    audioEngine?.setEq10Enabled(deckIndex, enabled)
+    updateDeck(deckIndex) { it.copy(eq10Enabled = enabled) }
+  }
+
+  fun setEq10Band(deckIndex: Int, bandIndex: Int, gainDb: Float) {
+    if (bandIndex !in 0..9) return
+    val snapped = snapZero(gainDb, -12f, 12f, 0.35f)
+    audioEngine?.setEq10Band(deckIndex, bandIndex, snapped)
+    if (!getDeck(deckIndex).eq10Enabled) {
+      audioEngine?.setEq10Enabled(deckIndex, true)
+    }
+    updateDeck(deckIndex) { deck ->
+      val updated = deck.eq10Bands.toMutableList()
+      updated[bandIndex] = snapped
+      deck.copy(eq10Enabled = true, eq10Bands = updated)
+    }
+  }
+
+  fun applyEq10Preset(deckIndex: Int, preset: Eq10Preset) {
+    val shouldEnable = preset != Eq10Preset.FLAT
+    audioEngine?.setEq10Enabled(deckIndex, shouldEnable)
+    preset.gainsDb.forEachIndexed { idx, gain ->
+      audioEngine?.setEq10Band(deckIndex, idx, gain)
+    }
+    updateDeck(deckIndex) {
+      it.copy(eq10Enabled = shouldEnable, eq10Bands = preset.gainsDb, eq10Preset = preset)
+    }
+  }
+
+  // ---- Momentary Pitch Bend (- / + Nudge) ----
+
+  fun setPitchBend(deckIndex: Int, delta: Float) {
+    val clampedDelta = delta.coerceIn(-0.08f, 0.08f)
+    val d = getDeck(deckIndex)
+    val effectiveRate = (d.pitchRate + clampedDelta).coerceIn(0.5f, 2.0f)
+    audioEngine?.setPitch(deckIndex, effectiveRate)
+    d.bpm?.let { audioEngine?.setFxBpm(deckIndex, it * effectiveRate) }
+    updateDeck(deckIndex) { it.copy(pitchBendDelta = clampedDelta) }
   }
 
   fun setMasterVolume(volume: Float) {
@@ -1518,6 +1657,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
       engine?.setRecording(false)
       runCatching { activeRecorder?.finish() }
     }
+    autoFadeJob?.cancel()
     recordingJob?.cancel()
     telemetryJob?.cancel()
     loadJobs.forEach { it?.cancel() }

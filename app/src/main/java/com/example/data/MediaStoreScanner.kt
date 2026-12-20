@@ -32,6 +32,7 @@ object MediaStoreScanner {
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             add(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
             add(MediaStore.Audio.Media.RELATIVE_PATH)
+            add(MediaStore.Audio.Media.VOLUME_NAME)
           } else {
             @Suppress("DEPRECATION")
             add(MediaStore.Audio.Media.DATA)
@@ -62,6 +63,12 @@ object MediaStoreScanner {
             } else {
               -1
             }
+          val volumeCol =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+              cursor.getColumnIndex(MediaStore.Audio.Media.VOLUME_NAME)
+            } else {
+              -1
+            }
           @Suppress("DEPRECATION")
           val dataCol =
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -72,7 +79,18 @@ object MediaStoreScanner {
 
           while (cursor.moveToNext()) {
             val id = cursor.getLong(idCol)
-            val contentUri = ContentUris.withAppendedId(collection, id).toString()
+            val rowCollection =
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && volumeCol >= 0) {
+                val vol = cursor.getString(volumeCol)?.trim()
+                if (!vol.isNullOrEmpty()) {
+                  MediaStore.Audio.Media.getContentUri(vol)
+                } else {
+                  MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                }
+              } else {
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+              }
+            val contentUri = ContentUris.withAppendedId(rowCollection, id).toString()
             val rawTitle = cursor.getString(titleCol).orEmpty().trim()
             val title = if (rawTitle.isNotEmpty()) rawTitle else "Untitled Track"
 

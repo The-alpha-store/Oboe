@@ -3,12 +3,14 @@ package com.example.ui.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,8 +41,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -95,6 +101,8 @@ fun DeckPanel(
   onHotCueReleaseSlip: () -> Unit = {},
   onToggleHeadphoneCue: () -> Unit = {},
   onSplitStems: () -> Unit = {},
+  onPitchBend: (Float) -> Unit = {},
+  onSeekFraction: (Float) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val deckTag = if (state.deckIndex == 0) "deck_a" else "deck_b"
@@ -124,9 +132,17 @@ fun DeckPanel(
           color = if (state.isPlaying) accentColor.copy(alpha = 0.58f) else HairlineBorder,
           shape = RoundedCornerShape(10.dp),
         )
-        .padding(horizontal = 8.dp, vertical = 6.dp),
-    verticalArrangement = Arrangement.SpaceBetween,
+        .padding(horizontal = 8.dp, vertical = 5.dp),
+    verticalArrangement = Arrangement.spacedBy(3.dp),
   ) {
+    // Backlit recessed Deck LCD Display Strip (title, timecode, BPM/Key, tappable overview waveform)
+    DeckLcdStrip(
+      state = state,
+      accentColor = accentColor,
+      onSeekFraction = onSeekFraction,
+      onLoadClick = onLoadClick,
+    )
+
     // Upper section: Badge + Turntable Platter (with 3D perspective tilt) + Vertical Pitch fader
     Row(
       modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -266,10 +282,13 @@ fun DeckPanel(
           style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp),
           color = TextMuted,
         )
-        Text(
-          text = "+",
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
-          color = TextMuted,
+        PitchBendButton(
+          symbol = "+",
+          active = state.pitchBendDelta > 0.001f,
+          enabled = state.isLoaded,
+          accentColor = accentColor,
+          testTag = "${deckTag}_pitch_bend_plus",
+          onPressChange = { pressed -> onPitchBend(if (pressed) 0.04f else 0f) },
         )
         VerticalFader(
           value = state.pitchRate,
@@ -282,10 +301,13 @@ fun DeckPanel(
           testTag = "${deckTag}_pitch_slider",
           modifier = Modifier.weight(1f).width(32.dp),
         )
-        Text(
-          text = "-",
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
-          color = TextMuted,
+        PitchBendButton(
+          symbol = "−",
+          active = state.pitchBendDelta < -0.001f,
+          enabled = state.isLoaded,
+          accentColor = accentColor,
+          testTag = "${deckTag}_pitch_bend_minus",
+          onPressChange = { pressed -> onPitchBend(if (pressed) -0.04f else 0f) },
         )
         val pct = (state.pitchRate - 1f) * 100f
         Box(
@@ -353,42 +375,45 @@ fun DeckPanel(
           }
         }
 
-        Surface(
-          onClick = onCueClick,
-          enabled = state.isLoaded,
-          shape = RoundedCornerShape(6.dp),
-          color = DeckSurfaceRaised,
-          border = BorderStroke(0.8.dp, if (state.isLoaded) HairlineBorder else HairlineSubtle),
-          modifier = Modifier.fillMaxWidth().weight(1f).testTag("${deckTag}_cue_button"),
+        Row(
+          modifier = Modifier.fillMaxWidth().weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          Box(contentAlignment = Alignment.Center) {
+          HardwareRingButton(
+            ringColor = Color(0xFFFF8C1A),
+            active = state.isLoaded && !state.isPlaying,
+            enabled = state.isLoaded,
+            onClick = onCueClick,
+            testTag = "${deckTag}_cue_button",
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+          ) {
             Text(
               text = "CUE",
-              style = MaterialTheme.typography.labelMedium.copy(fontSize = 9.5.sp),
-              color = if (state.isLoaded) TextPrimary else TextMuted,
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.2.sp),
+              color = if (state.isLoaded) Color.White else TextMuted,
+              maxLines = 1,
             )
           }
-        }
 
-        Surface(
-          onClick = onPlayPauseClick,
-          enabled = state.isLoaded,
-          shape = RoundedCornerShape(6.dp),
-          color = if (state.isPlaying) accentColor else ControlWell,
-          border = BorderStroke(1.dp, if (state.isLoaded) accentColor else HairlineSubtle),
-          modifier = Modifier.fillMaxWidth().weight(1.05f).testTag("${deckTag}_play_pause_button"),
-        ) {
-          Box(contentAlignment = Alignment.Center) {
+          HardwareRingButton(
+            ringColor = if (state.isPlaying) MeterGreen else accentColor,
+            active = state.isPlaying,
+            enabled = state.isLoaded,
+            onClick = onPlayPauseClick,
+            testTag = "${deckTag}_play_pause_button",
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+          ) {
             Icon(
               imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
               contentDescription = if (state.isPlaying) "Pause" else "Play",
               tint =
                 when {
                   !state.isLoaded -> TextMuted
-                  state.isPlaying -> ConsoleBackground
-                  else -> accentColor
+                  state.isPlaying -> MeterGreen
+                  else -> Color.White
                 },
-              modifier = Modifier.size(18.dp),
+              modifier = Modifier.size(16.dp),
             )
           }
         }
@@ -645,5 +670,248 @@ private fun StemPill(
         overflow = TextOverflow.Clip,
       )
     }
+  }
+}
+
+@Composable
+private fun PitchBendButton(
+  symbol: String,
+  active: Boolean,
+  enabled: Boolean,
+  accentColor: Color,
+  testTag: String,
+  onPressChange: (Boolean) -> Unit,
+) {
+  Box(
+    contentAlignment = Alignment.Center,
+    modifier =
+      Modifier.width(28.dp)
+        .height(16.dp)
+        .clip(RoundedCornerShape(3.dp))
+        .background(if (active) accentColor else ControlWell)
+        .border(0.7.dp, if (active) accentColor else if (enabled) HairlineBorder else HairlineSubtle, RoundedCornerShape(3.dp))
+        .pointerInput(enabled) {
+          if (!enabled) return@pointerInput
+          awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            onPressChange(true)
+            waitForUpOrCancellation()
+            onPressChange(false)
+          }
+        }
+        .testTag(testTag),
+  ) {
+    Text(
+      text = symbol,
+      style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 10.sp),
+      color = if (active) ConsoleBackground else if (enabled) accentColor else TextMuted,
+    )
+  }
+}
+
+@Composable
+private fun DeckLcdStrip(
+  state: DeckUiState,
+  accentColor: Color,
+  onSeekFraction: (Float) -> Unit,
+  onLoadClick: () -> Unit,
+) {
+  val curSecs = state.positionSeconds.toInt().coerceAtLeast(0)
+  val durSecs = state.durationSeconds.toInt().coerceAtLeast(0)
+  val timeText =
+    if (state.isLoaded) {
+      String.format(Locale.US, "%02d:%02d/%02d:%02d", curSecs / 60, curSecs % 60, durSecs / 60, durSecs % 60)
+    } else {
+      "--:--/--:--"
+    }
+  val bpmText = state.effectiveBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "--.-"
+
+  Column(
+    modifier =
+      Modifier.fillMaxWidth()
+        .height(27.dp)
+        .clip(RoundedCornerShape(5.dp))
+        .background(
+          Brush.verticalGradient(
+            listOf(Color(0xFF0A1018), Color(0xFF06090E), Color(0xFF0C121B))
+          )
+        )
+        .border(0.8.dp, if (state.isLoaded) accentColor.copy(alpha = 0.48f) else HairlineSubtle, RoundedCornerShape(5.dp))
+        .padding(horizontal = 6.dp, vertical = 2.dp),
+    verticalArrangement = Arrangement.SpaceBetween,
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = state.trackName ?: "TAP ${state.label} TO LOAD TRACK",
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp, lineHeight = 8.sp),
+        color = if (state.isLoaded) TextPrimary else TextMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier =
+          Modifier.weight(1f)
+            .pointerInput(state.isLoaded) {
+              if (!state.isLoaded) {
+                detectTapGestures(onTap = { onLoadClick() })
+              }
+            },
+      )
+      Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          text = timeText,
+          style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.8.sp, lineHeight = 7.sp),
+          color = TextSecondary,
+          maxLines = 1,
+        )
+        Text(
+          text = "BPM:$bpmText",
+          style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.8.sp, lineHeight = 7.sp),
+          color = accentColor,
+          maxLines = 1,
+        )
+        if (state.musicalKey != null) {
+          Box(
+            modifier =
+              Modifier.clip(RoundedCornerShape(2.dp))
+                .background(accentColor.copy(alpha = 0.18f))
+                .border(0.5.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(2.dp))
+                .padding(horizontal = 2.5.dp),
+          ) {
+            Text(
+              text = state.musicalKey,
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.sp, lineHeight = 7.sp),
+              color = accentColor,
+              maxLines = 1,
+            )
+          }
+        }
+      }
+    }
+
+    // Interactive mini overview waveform scrubber right inside the deck LCD.
+    Canvas(
+      modifier =
+        Modifier.fillMaxWidth()
+          .height(9.dp)
+          .pointerInput(state.isLoaded) {
+            if (!state.isLoaded) return@pointerInput
+            detectTapGestures { offset ->
+              onSeekFraction((offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+            }
+          },
+    ) {
+      val peaks = state.waveformPeaks
+      val barCount = if (peaks.isNotEmpty()) minOf(peaks.size, 72) else 72
+      val stepX = size.width / barCount.toFloat()
+      val barW = (stepX * 0.66f).coerceAtLeast(1f)
+      val midY = size.height * 0.5f
+      val playX = state.progressFraction.coerceIn(0f, 1f) * size.width
+
+      for (i in 0 until barCount) {
+        val amp =
+          if (peaks.isNotEmpty()) {
+            val idx = ((i.toFloat() / barCount) * peaks.size).toInt().coerceIn(0, peaks.lastIndex)
+            peaks[idx].coerceIn(0.12f, 1f)
+          } else {
+            0.14f
+          }
+        val h = amp * size.height * 0.88f
+        val x = i * stepX
+        val played = x <= playX
+        drawRoundRect(
+          color =
+            when {
+              !state.isLoaded -> Color.White.copy(alpha = 0.08f)
+              played -> accentColor
+              else -> Color.White.copy(alpha = 0.32f)
+            },
+          topLeft = Offset(x, midY - h * 0.5f),
+          size = Size(barW, h.coerceAtLeast(1.dp.toPx())),
+          cornerRadius = CornerRadius(1f, 1f),
+        )
+      }
+
+      if (state.isLoaded) {
+        drawLine(
+          color = Color.White,
+          start = Offset(playX, 0f),
+          end = Offset(playX, size.height),
+          strokeWidth = 1.2.dp.toPx(),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun HardwareRingButton(
+  ringColor: Color,
+  active: Boolean,
+  enabled: Boolean,
+  onClick: () -> Unit,
+  testTag: String,
+  modifier: Modifier = Modifier,
+  content: @Composable () -> Unit,
+) {
+  Box(
+    contentAlignment = Alignment.Center,
+    modifier =
+      modifier
+        .clip(CircleShape)
+        .pointerInput(enabled) {
+          if (!enabled) return@pointerInput
+          detectTapGestures(onTap = { onClick() })
+        }
+        .testTag(testTag),
+  ) {
+    Canvas(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
+      val radius = minOf(size.width, size.height) * 0.48f
+      val c = center
+      val effectiveRing = if (enabled) ringColor else Color.White.copy(alpha = 0.14f)
+
+      // Ambient outer LED glow bloom
+      if (enabled && active) {
+        drawCircle(
+          brush = Brush.radialGradient(listOf(effectiveRing.copy(alpha = 0.45f), Color.Transparent), c, radius * 1.15f),
+          radius = radius * 1.15f,
+          center = c,
+        )
+      }
+
+      // Dark outer bezel well
+      drawCircle(color = Color(0xFF07090D), radius = radius, center = c)
+
+      // Illuminated tactile ring border
+      drawCircle(
+        color = if (active) effectiveRing else effectiveRing.copy(alpha = 0.72f),
+        radius = radius * 0.89f,
+        center = c,
+        style = Stroke(width = if (active) 2.4.dp.toPx() else 1.8.dp.toPx()),
+      )
+
+      // Brushed machined metallic center disc
+      drawCircle(
+        brush =
+          Brush.radialGradient(
+            colors =
+              if (active) listOf(Color(0xFF3E495A), Color(0xFF1F2632), Color(0xFF11151D))
+              else listOf(Color(0xFF343C4A), Color(0xFF1A202B), Color(0xFF0D1117)),
+            center = Offset(c.x - radius * 0.22f, c.y - radius * 0.26f),
+            radius = radius * 1.25f,
+          ),
+        radius = radius * 0.74f,
+        center = c,
+      )
+      drawCircle(
+        brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.Transparent)),
+        radius = radius * 0.73f,
+        center = c,
+        style = Stroke(width = 0.7.dp.toPx()),
+      )
+    }
+    content()
   }
 }
