@@ -1,9 +1,11 @@
 #include "AudioEngine.h"
+#include "TrackAnalyzer.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <new>
 #include <thread>
 
 #include <android/log.h>
@@ -158,6 +160,101 @@ void AudioEngine::loadTrack(
     if (!streamRunning_.load(std::memory_order_acquire)) {
         reapRetiredBuffersLocked(/*forceAll=*/true);
     }
+}
+
+bool AudioEngine::beginTrackLoad(int32_t deckIndex, int32_t sampleRate, int64_t estimatedFrames) {
+    if (deckIndex < 0 || deckIndex >= kDeckCount) return false;
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    auto& buf = stagingSamples_[deckIndex];
+    std::vector<float>().swap(buf); // Release previous staging allocation cleanly
+    stagingSampleRates_[deckIndex] = std::max(8000, sampleRate);
+    // Reserve conservatively up to 12 minutes to avoid huge speculative allocations.
+    constexpr int64_t kMaxReserveSamples = 48000LL * 60LL * 12LL * 2LL;
+    if (estimatedFrames > 0) {
+        const int64_t want = std::min<int64_t>(estimatedFrames * 2LL, kMaxReserveSamples);
+        try {
+            buf.reserve(static_cast<size_t>(want));
+        } catch (const std::bad_alloc&) {
+            LOGE("beginTrackLoad reserve failed for deck %d (%lld floats)", deckIndex, static_cast<long long>(want));
+            std::vector<float>().swap(buf);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool AudioEngine::appendTrackChunk(int32_t deckIndex, const float* pcmInterleaved, int32_t floatCount) {
+    if (deckIndex < 0 || deckIndex >= kDeckCount || !pcmInterleaved || floatCount <= 0) return false;
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    auto& buf = stagingSamples_[deckIndex];
+    constexpr size_t kHardLimitSamples = 48000ULL * 60ULL * 12ULL * 2ULL; // 12 min @ 48kHz stereo
+    if (buf.size() + static_cast<size_t>(floatCount) > kHardLimitSamples) {
+        return false;
+    }
+    try {
+        buf.insert(buf.end(), pcmInterleaved, pcmInterleaved + floatCount);
+        return true;
+    } catch (const std::bad_alloc&) {
+        LOGE("appendTrackChunk OOM on deck %d at %zu floats", deckIndex, buf.size());
+        return false;
+    }
+}
+
+bool AudioEngine::analyzeStagingTrack(
+    int32_t deckIndex,
+    float& outBpm,
+    float& outBeatOffsetMs,
+    int32_t& outKeyIndex,
+    float& outConfidence
+) {
+    outBpm = 0.0f;
+    outBeatOffsetMs = 0.0f;
+    outKeyIndex = -1;
+    outConfidence = 0.0f;
+    if (deckIndex < 0 || deckIndex >= kDeckCount) return false;
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    const auto& buf = stagingSamples_[deckIndex];
+    const int64_t frameCount = static_cast<int64_t>(buf.size() / 2);
+    if (frameCount <= 0) return false;
+    const AnalysisResult res = analyzeTrackPcm(buf.data(), frameCount, stagingSampleRates_[deckIndex]);
+    outBpm = res.bpm;
+    outBeatOffsetMs = res.beatOffsetMs;
+    outKeyIndex = res.keyIndex;
+    outConfidence = res.confidence;
+    return true;
+}
+
+int64_t AudioEngine::finishTrackLoad(int32_t deckIndex) {
+    if (deckIndex < 0 || deckIndex >= kDeckCount) return 0;
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    auto& buf = stagingSamples_[deckIndex];
+    const int64_t frameCount = static_cast<int64_t>(buf.size() / 2);
+    if (frameCount <= 0) {
+        std::vector<float>().swap(buf);
+        return 0;
+    }
+    auto* newBuffer = new TrackBuffer();
+    newBuffer->samples = std::move(buf);
+    std::vector<float>().swap(buf);
+    newBuffer->frameCount = frameCount;
+    newBuffer->sampleRate = stagingSampleRates_[deckIndex];
+
+    reapRetiredBuffersLocked(/*forceAll=*/false);
+    const TrackBuffer* oldBuffer = decks_[deckIndex].swapTrack(newBuffer);
+    if (oldBuffer != nullptr) {
+        const uint64_t epochAfterSwap = callbackEpoch_.load(std::memory_order_acquire);
+        retiredBuffers_.push_back({oldBuffer, epochAfterSwap});
+    }
+    if (!streamRunning_.load(std::memory_order_acquire)) {
+        reapRetiredBuffersLocked(/*forceAll=*/true);
+    }
+    return frameCount;
+}
+
+void AudioEngine::cancelTrackLoad(int32_t deckIndex) {
+    if (deckIndex < 0 || deckIndex >= kDeckCount) return;
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    std::vector<float>().swap(stagingSamples_[deckIndex]);
 }
 
 void AudioEngine::unloadTrack(int32_t deckIndex) {

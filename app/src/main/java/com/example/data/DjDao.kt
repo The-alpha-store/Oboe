@@ -11,6 +11,12 @@ interface DjDao {
   @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE ASC")
   fun observeAllTracks(): Flow<List<TrackEntity>>
 
+  @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE ASC")
+  suspend fun getAllTracksOnce(): List<TrackEntity>
+
+  @Query("DELETE FROM tracks WHERE uri IN (:uris)")
+  suspend fun deleteTracksByUris(uris: List<String>)
+
   @Query("SELECT * FROM tracks WHERE uri = :uri LIMIT 1")
   suspend fun getTrackByUri(uri: String): TrackEntity?
 

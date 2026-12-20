@@ -33,6 +33,19 @@ data class DecodedTrack(
 )
 
 /**
+ * Lightweight metadata returned by zero-OOM streaming decode directly into native C++ heap.
+ */
+data class DecodedTrackMeta(
+  val displayName: String,
+  val frameCount: Long,
+  val sampleRate: Int,
+  val durationSeconds: Float,
+  val waveformPeaks: FloatArray,
+  val truncated: Boolean,
+  val analysis: TrackAnalysisResult?,
+)
+
+/**
  * Decodes local MP3, WAV, M4A, AAC, FLAC, and OGG files picked via Android's
  * Storage Access Framework (SAF) into interleaved stereo float PCM buffers
  * using native MediaExtractor + MediaCodec.
@@ -42,22 +55,247 @@ data class DecodedTrack(
 object AudioDecoder {
   private const val DECODE_TIMEOUT_US = 10_000L
   private const val WAVEFORM_BARS = 96
-  // Safety limit (~10 minutes of stereo 48 kHz float = ~220 MB) to guard against OOM.
-  private const val MAX_OUTPUT_FRAMES = 48_000L * 60L * 10L
+  // Safety limit (~12 minutes of stereo 48 kHz float in native heap) to prevent OOM on long mixes.
+  private const val MAX_OUTPUT_FRAMES = 48_000L * 60L * 12L
+
+  /**
+   * Streams decoded PCM chunks directly into native C++ memory via [NativeAudioEngine] so the
+   * JVM heap never allocates giant FloatArrays for 5–45 minute tracks/mixes.
+   */
+  suspend fun decodeToNative(
+    context: Context,
+    uri: Uri,
+    engine: NativeAudioEngine,
+    deckIndex: Int,
+    runAnalysis: Boolean,
+  ): Result<DecodedTrackMeta> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val displayName = resolveDisplayName(context, uri)
+        var extractor: MediaExtractor? = null
+        var codec: MediaCodec? = null
+        var afd: AssetFileDescriptor? = null
+        var pfd: ParcelFileDescriptor? = null
+        var stagingActive = false
+
+        try {
+          val opened = openExtractorDataSource(context, uri)
+          extractor = opened.first
+          afd = opened.second
+          pfd = opened.third
+
+          val audioTrackIndex = findFirstAudioTrack(extractor)
+            ?: throw IllegalArgumentException("No audio track found in selected file.")
+
+          extractor.selectTrack(audioTrackIndex)
+          val inputFormat = extractor.getTrackFormat(audioTrackIndex)
+          val mime = inputFormat.getString(MediaFormat.KEY_MIME)
+            ?: throw IllegalArgumentException("Unsupported audio format (missing MIME type).")
+
+          var sampleRate = inputFormat.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, 44_100)
+          var channelCount = inputFormat.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 2)
+          var pcmEncoding =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+              inputFormat.getIntegerOrDefault(
+                MediaFormat.KEY_PCM_ENCODING,
+                AudioFormat.ENCODING_PCM_16BIT,
+              )
+            } else {
+              AudioFormat.ENCODING_PCM_16BIT
+            }
+          val durationUs =
+            if (inputFormat.containsKey(MediaFormat.KEY_DURATION)) {
+              inputFormat.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(0L)
+            } else {
+              0L
+            }
+          val estFrames =
+            if (durationUs > 0L) {
+              min(MAX_OUTPUT_FRAMES, (durationUs * sampleRate) / 1_000_000L)
+            } else {
+              0L
+            }
+
+          stagingActive = engine.beginTrackLoad(deckIndex, sampleRate, estFrames)
+          if (!stagingActive) {
+            // Retry without upfront reserve if device RAM is fragmented.
+            stagingActive = engine.beginTrackLoad(deckIndex, sampleRate, 0L)
+          }
+          if (!stagingActive) {
+            throw IllegalStateException("Not enough free memory to load this track.")
+          }
+
+          codec = MediaCodec.createDecoderByType(mime)
+          codec.configure(inputFormat, null, null, 0)
+          codec.start()
+
+          val bufferInfo = MediaCodec.BufferInfo()
+          val peakBins = ArrayList<Float>(512)
+          var framesInCurrentBin = 0L
+          var currentBinPeak = 0f
+          val binFramesTarget = max(1L, sampleRate.toLong() / 4L) // 4 bins/sec, resampled to 96 bars
+          var totalFrames = 0L
+          var inputDone = false
+          var outputDone = false
+          var truncated = false
+
+          while (!outputDone) {
+            if (!inputDone) {
+              val inIndex = codec.dequeueInputBuffer(DECODE_TIMEOUT_US)
+              if (inIndex >= 0) {
+                val inputBuffer = codec.getInputBuffer(inIndex)
+                if (inputBuffer != null) {
+                  val sampleSize = extractor.readSampleData(inputBuffer, 0)
+                  if (sampleSize < 0) {
+                    codec.queueInputBuffer(
+                      inIndex,
+                      0,
+                      0,
+                      0L,
+                      MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                    )
+                    inputDone = true
+                  } else {
+                    val pts = extractor.sampleTime.coerceAtLeast(0L)
+                    codec.queueInputBuffer(inIndex, 0, sampleSize, pts, 0)
+                    extractor.advance()
+                  }
+                }
+              }
+            }
+
+            val outIndex = codec.dequeueOutputBuffer(bufferInfo, DECODE_TIMEOUT_US)
+            when {
+              outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                val outFormat = codec.outputFormat
+                sampleRate = outFormat.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
+                channelCount =
+                  outFormat.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, channelCount)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                  pcmEncoding =
+                    outFormat.getIntegerOrDefault(MediaFormat.KEY_PCM_ENCODING, pcmEncoding)
+                }
+              }
+
+              outIndex >= 0 -> {
+                val outputBuffer = codec.getOutputBuffer(outIndex)
+                if (outputBuffer != null && bufferInfo.size > 0 && !truncated) {
+                  outputBuffer.position(bufferInfo.offset)
+                  outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                  outputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+
+                  val stereoChunk =
+                    convertToStereoFloat(
+                      outputBuffer = outputBuffer,
+                      sizeBytes = bufferInfo.size,
+                      channels = max(1, channelCount),
+                      pcmEncoding = pcmEncoding,
+                    )
+
+                  if (stereoChunk.isNotEmpty()) {
+                    val chunkFrames = stereoChunk.size / 2L
+                    val allowedFrames =
+                      if (totalFrames + chunkFrames <= MAX_OUTPUT_FRAMES) {
+                        chunkFrames
+                      } else {
+                        truncated = true
+                        (MAX_OUTPUT_FRAMES - totalFrames).coerceAtLeast(0L)
+                      }
+                    val allowedFloats = (allowedFrames * 2L).toInt()
+                    if (allowedFloats > 0) {
+                      val appended = engine.appendTrackChunk(deckIndex, stereoChunk, allowedFloats)
+                      if (!appended) {
+                        truncated = true
+                      } else {
+                        // Track rolling peak bins for lightweight waveform generation.
+                        var i = 0
+                        while (i < allowedFloats) {
+                          val mag = max(abs(stereoChunk[i]), abs(stereoChunk[i + 1]))
+                          if (mag > currentBinPeak) currentBinPeak = mag
+                          framesInCurrentBin++
+                          if (framesInCurrentBin >= binFramesTarget) {
+                            peakBins.add(currentBinPeak)
+                            currentBinPeak = 0f
+                            framesInCurrentBin = 0L
+                          }
+                          i += 2
+                        }
+                        totalFrames += allowedFrames
+                      }
+                    }
+                  }
+                }
+
+                codec.releaseOutputBuffer(outIndex, false)
+                if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || truncated) {
+                  outputDone = true
+                }
+              }
+
+              outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                // Continue polling until EOS is reached.
+              }
+            }
+          }
+
+          if (framesInCurrentBin > 0L) {
+            peakBins.add(currentBinPeak)
+          }
+
+          if (totalFrames <= 0L) {
+            throw IllegalStateException("Decoded audio stream is empty.")
+          }
+
+          val analysisResult =
+            if (runAnalysis) engine.analyzeStagingTrack(deckIndex) else null
+
+          val loadedFrames = engine.finishTrackLoad(deckIndex)
+          stagingActive = false
+          if (loadedFrames <= 0L) {
+            throw IllegalStateException("Audio engine rejected decoded buffer.")
+          }
+
+          val waveform = resampleWaveformBins(peakBins, WAVEFORM_BARS)
+          val durationSec = loadedFrames.toFloat() / max(8000, sampleRate).toFloat()
+
+          DecodedTrackMeta(
+            displayName = displayName,
+            frameCount = loadedFrames,
+            sampleRate = sampleRate,
+            durationSeconds = durationSec,
+            waveformPeaks = waveform,
+            truncated = truncated,
+            analysis = analysisResult,
+          )
+        } catch (t: Throwable) {
+          if (stagingActive) {
+            engine.cancelTrackLoad(deckIndex)
+          }
+          throw wrapFriendlyAudioError(t)
+        } finally {
+          try { codec?.stop() } catch (_: Throwable) {}
+          try { codec?.release() } catch (_: Throwable) {}
+          try { extractor?.release() } catch (_: Throwable) {}
+          try { afd?.close() } catch (_: Throwable) {}
+          try { pfd?.close() } catch (_: Throwable) {}
+        }
+      }
+    }
 
   suspend fun decode(context: Context, uri: Uri): Result<DecodedTrack> =
     withContext(Dispatchers.IO) {
       runCatching {
         val displayName = resolveDisplayName(context, uri)
-        val extractor = MediaExtractor()
+        var extractor: MediaExtractor? = null
         var codec: MediaCodec? = null
         var afd: AssetFileDescriptor? = null
         var pfd: ParcelFileDescriptor? = null
 
         try {
-          val opened = openExtractorDataSource(context, uri, extractor)
-          afd = opened.first
-          pfd = opened.second
+          val opened = openExtractorDataSource(context, uri)
+          extractor = opened.first
+          afd = opened.second
+          pfd = opened.third
 
           val audioTrackIndex = findFirstAudioTrack(extractor)
             ?: throw IllegalArgumentException("No audio track found in selected file.")
@@ -205,7 +443,7 @@ object AudioDecoder {
           } catch (_: Throwable) {
           }
           try {
-            extractor.release()
+            extractor?.release()
           } catch (_: Throwable) {
           }
           try {
@@ -223,12 +461,12 @@ object AudioDecoder {
   /**
    * Opens a MediaExtractor data source reliably across SAF document URIs, MediaStore URIs
    * (including external_primary / SD card volumes), and file:// URIs on Android 8–16+.
+   * Creates a fresh MediaExtractor per fallback attempt so failed bindings never poison the next try.
    */
   private fun openExtractorDataSource(
     context: Context,
     uri: Uri,
-    extractor: MediaExtractor,
-  ): Pair<AssetFileDescriptor?, ParcelFileDescriptor?> {
+  ): Triple<MediaExtractor, AssetFileDescriptor?, ParcelFileDescriptor?> {
     val resolver = context.contentResolver
     val candidates = buildCandidateUris(uri)
     var lastError: Throwable? = null
@@ -238,15 +476,17 @@ object AudioDecoder {
       try {
         val afd = resolver.openAssetFileDescriptor(candidate, "r")
         if (afd != null) {
+          val ex = MediaExtractor()
           try {
             if (afd.declaredLength < 0L) {
-              extractor.setDataSource(afd.fileDescriptor)
+              ex.setDataSource(afd.fileDescriptor)
             } else {
-              extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.declaredLength)
+              ex.setDataSource(afd.fileDescriptor, afd.startOffset, afd.declaredLength)
             }
-            return afd to null
+            return Triple(ex, afd, null)
           } catch (t: Throwable) {
             lastError = t
+            runCatching { ex.release() }
             runCatching { afd.close() }
           }
         }
@@ -258,11 +498,13 @@ object AudioDecoder {
       try {
         val pfd = resolver.openFileDescriptor(candidate, "r")
         if (pfd != null) {
+          val ex = MediaExtractor()
           try {
-            extractor.setDataSource(pfd.fileDescriptor)
-            return null to pfd
+            ex.setDataSource(pfd.fileDescriptor)
+            return Triple(ex, null, pfd)
           } catch (t: Throwable) {
             lastError = t
+            runCatching { ex.release() }
             runCatching { pfd.close() }
           }
         }
@@ -271,43 +513,86 @@ object AudioDecoder {
       }
 
       // 3) Direct context + Uri binding.
-      try {
-        extractor.setDataSource(context, candidate, null)
-        return null to null
-      } catch (t: Throwable) {
-        lastError = t
+      run {
+        val ex = MediaExtractor()
+        try {
+          ex.setDataSource(context, candidate, null)
+          return Triple(ex, null, null)
+        } catch (t: Throwable) {
+          lastError = t
+          runCatching { ex.release() }
+        }
       }
 
-      // 4) File path fallback for file:// URIs or readable MediaStore DATA paths.
+      // 4) File path fallback for file:// URIs.
       if (candidate.scheme == "file" && !candidate.path.isNullOrBlank()) {
+        val ex = MediaExtractor()
         try {
           val file = File(candidate.path!!)
           if (file.canRead()) {
-            extractor.setDataSource(file.absolutePath)
-            return null to null
+            ex.setDataSource(file.absolutePath)
+            return Triple(ex, null, null)
+          } else {
+            runCatching { ex.release() }
           }
         } catch (t: Throwable) {
           lastError = t
+          runCatching { ex.release() }
         }
       }
     }
 
-    // 5) Last resort for MediaStore URIs: query DATA path or copy-stream? Try DATA if readable.
+    // 5) Last resort for MediaStore URIs: query DATA path if readable directly.
     val dataPath = resolveMediaStoreDataPath(context, uri)
     if (dataPath != null) {
+      val ex = MediaExtractor()
       try {
         val file = File(dataPath)
         if (file.canRead()) {
-          extractor.setDataSource(file.absolutePath)
-          return null to null
+          ex.setDataSource(file.absolutePath)
+          return Triple(ex, null, null)
+        } else {
+          runCatching { ex.release() }
         }
       } catch (t: Throwable) {
         lastError = t
+        runCatching { ex.release() }
       }
     }
 
     throw lastError
       ?: IllegalStateException("Cannot open audio file. Check storage permission or re-scan library.")
+  }
+
+  private fun wrapFriendlyAudioError(t: Throwable): Throwable {
+    val msg = t.message.orEmpty()
+    return when {
+      t is OutOfMemoryError ->
+        IllegalStateException("Track is too large for available memory.")
+      msg.contains("instantiate extractor", ignoreCase = true) ->
+        IllegalStateException("Unsupported or unreadable audio format (try MP3, M4A, WAV, or FLAC).")
+      else -> t
+    }
+  }
+
+  private fun resampleWaveformBins(bins: List<Float>, targetBars: Int): FloatArray {
+    if (bins.isEmpty() || targetBars <= 0) return FloatArray(0)
+    val out = FloatArray(targetBars)
+    var maxPeak = 0.001f
+    for (b in 0 until targetBars) {
+      val start = ((b.toLong() * bins.size) / targetBars).toInt().coerceIn(0, bins.lastIndex)
+      val end = (((b + 1).toLong() * bins.size) / targetBars).toInt().coerceIn(start + 1, bins.size)
+      var peak = 0f
+      for (i in start until end) {
+        if (bins[i] > peak) peak = bins[i]
+      }
+      out[b] = peak
+      if (peak > maxPeak) maxPeak = peak
+    }
+    for (b in 0 until targetBars) {
+      out[b] = (out[b] / maxPeak).coerceIn(0.08f, 1.0f)
+    }
+    return out
   }
 
   private fun buildCandidateUris(uri: Uri): List<Uri> {

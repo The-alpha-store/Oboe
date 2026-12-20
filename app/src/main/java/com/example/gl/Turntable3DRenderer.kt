@@ -19,10 +19,10 @@ enum class CameraPreset(
   val distance: Float,
   val targetY: Float,
 ) {
-  TOP("TOP", 0f, 82f, 5.2f, 0.0f),
-  DJ("DJ", 0f, 38f, 5.1f, 0.14f),
-  HERO("HERO", -24f, 16f, 4.65f, 0.24f),
-  LOCK("LOCK", 0f, 38f, 5.1f, 0.14f),
+  TOP("TOP", 0f, 82f, 5.45f, -0.06f),
+  DJ("DJ", 0f, 38f, 5.4f, 0.14f),
+  HERO("HERO", -20f, 19f, 5.1f, 0.24f),
+  LOCK("LOCK", 0f, 38f, 5.4f, 0.14f),
 }
 
 data class Deck3DSnapshot(
@@ -95,6 +95,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
   private var metalProg = 0
   private var vinylProg = 0
   private var texProg = 0
+  private var lcdProg = 0
   private var glowProg = 0
   private var floorProg = 0
 
@@ -211,6 +212,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     metalProg = GlShaders.compileProgram(GlShaders.METALLIC_VS, GlShaders.METALLIC_FS)
     vinylProg = GlShaders.compileProgram(GlShaders.VINYL_VS, GlShaders.VINYL_FS)
     texProg = GlShaders.compileProgram(GlShaders.TEXTURE_VS, GlShaders.TEXTURE_FS)
+    lcdProg = GlShaders.compileProgram(GlShaders.TEXTURE_VS, GlShaders.LCD_FS)
     glowProg = GlShaders.compileProgram(GlShaders.GLOW_VS, GlShaders.GLOW_FS)
     floorProg = GlShaders.compileProgram(GlShaders.FLOOR_VS, GlShaders.FLOOR_FS)
 
@@ -222,7 +224,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     labelDiscMesh = MeshBuilder.createDisc(PLATTER_RADIUS * 0.415f, 48)
     ledRingMesh = MeshBuilder.createTorusArc(PLATTER_RADIUS + 0.06f, 0.018f, -90f, 360f, 72, 10)
     haloRingMesh = MeshBuilder.createTorusArc(PLATTER_RADIUS + 0.16f, 0.04f, 0f, 360f, 64, 8)
-    stemArcMesh = MeshBuilder.createTorusArc(PLATTER_RADIUS * 0.88f, 0.018f, -34f, 68f, 24, 8)
+    stemArcMesh = MeshBuilder.createTorusArc(PLATTER_RADIUS * 0.80f, 0.012f, -32f, 64f, 24, 8)
 
     gimbalBaseMesh = MeshBuilder.createCylinder(0.14f, 0.16f, 24)
     counterweightMesh = MeshBuilder.createCylinder(0.055f, 0.14f, 18)
@@ -478,11 +480,11 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
       val screenModel = FloatArray(16)
       Matrix.translateM(screenModel, 0, tmpMatrix, 0, 0f, 0f, 0.048f)
       Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, screenModel, 0)
-      GLES30.glUseProgram(texProg)
-      GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(texProg, "uMvp"), 1, false, mvpMatrix, 0)
+      GLES30.glUseProgram(lcdProg)
+      GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(lcdProg, "uMvp"), 1, false, mvpMatrix, 0)
       GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
       GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
-      GLES30.glUniform1i(GLES30.glGetUniformLocation(texProg, "uTex"), 0)
+      GLES30.glUniform1i(GLES30.glGetUniformLocation(lcdProg, "uTex"), 0)
       quad.draw()
     }
   }
@@ -557,8 +559,8 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     for (i in 0 until 4) {
       val on = activeFlags[i]
       val col = stemColors[i]
-      val hoverOffset = if (eco) 0.16f else (0.16f + i * 0.045f + sin(timeSec * 2.2f + i * 1.4f) * 0.025f + (if (on) bass * 0.08f else -0.06f))
-      val alpha = if (on) (0.58f + bass * 0.32f).coerceIn(0.35f, 0.95f) else 0.10f
+      val hoverOffset = if (eco) 0.08f else (0.07f + i * 0.028f + sin(timeSec * 2.2f + i * 1.4f) * 0.014f + (if (on) bass * 0.045f else -0.025f))
+      val alpha = if (on) (0.50f + bass * 0.30f).coerceIn(0.32f, 0.85f) else 0.08f
       val arcAngle = baseRot + i * 90f
 
       drawGlowMesh(

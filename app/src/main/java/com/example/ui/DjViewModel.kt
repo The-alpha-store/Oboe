@@ -438,6 +438,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch(Dispatchers.IO) {
       if (isCleared) return@launch
       val repo = getRepository()
+      repo.deduplicateTracks()
       val recordings = MixRecorder.listRecordings(appContext)
       _uiState.update { it.copy(recordedFiles = recordings) }
 
@@ -937,72 +938,135 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
 
     loadJobs[deckIndex] =
       viewModelScope.launch {
-        val result = AudioDecoder.decode(ctx, uri)
-        result
-          .onSuccess { decoded ->
-            val engine = audioEngine
-            engine?.loadTrack(deckIndex, decoded.pcmStereo, decoded.frameCount, decoded.sampleRate)
+        val engine = audioEngine
+        val repo = getRepository()
+        val existingRecord = repo.ensureTrackRecord(
+          uri = uriStr,
+          title = knownTitle ?: "Loading…",
+          durationMs = 0L,
+          artist = knownArtist ?: "Local File",
+        )
+        val shouldAnalyze = existingRecord.lastAnalyzedAt == null && engine?.isNativeAvailable == true
 
-            val repo = getRepository()
-            val trackRecord =
-              repo.ensureTrackRecord(
-                uri = uriStr,
-                title = knownTitle ?: decoded.displayName,
-                durationMs = (decoded.durationSeconds * 1000f).toLong(),
-                artist = knownArtist ?: "Local File",
-              )
-            val savedCues = repo.getHotCues(uriStr)
-            val savedLoop = repo.getSavedLoop(uriStr)
-
-            updateDeck(deckIndex) {
-              it.copy(
-                trackUri = uriStr,
-                trackName = trackRecord.title,
-                trackArtist = trackRecord.artist,
-                trackSampleRate = decoded.sampleRate,
-                isLoading = false,
-                errorMessage = null,
-                isPlaying = false,
-                progressFraction = 0f,
-                positionSeconds = 0f,
-                durationSeconds = decoded.durationSeconds,
-                waveformPeaks = decoded.waveformPeaks,
-                bpm = trackRecord.bpm,
-                musicalKey = trackRecord.musicalKey,
-                beatOffsetMs = trackRecord.beatOffsetMs,
-                hotCues = savedCues,
-                loopInMs = savedLoop?.inPositionMs,
-                loopOutMs = savedLoop?.outPositionMs,
-                activeLoopBeats = null,
-                isLoopActive = false,
-                platterAngleDeg = 0f,
-              )
-            }
-
-            ensureEngineStarted()
-            trackRecord.bpm?.let { engine?.setFxBpm(deckIndex, it * getDeck(deckIndex).pitchRate) }
-
-            if (trackRecord.lastAnalyzedAt == null && engine?.isNativeAvailable == true) {
-              launchTrackAnalysis(deckIndex, uriStr, decoded.pcmStereo, decoded.frameCount, decoded.sampleRate)
-            }
-          }
-          .onFailure { err ->
-            val deckLabel = if (deckIndex == NativeAudioEngine.DECK_A) "A" else "B"
-            val reason =
-              when (err) {
-                is SecurityException -> "Permission denied — re-scan Library or pick from storage"
-                else -> err.message ?: "Unsupported or unreadable audio file"
+        if (engine != null && engine.isNativeAvailable) {
+          val result =
+            AudioDecoder.decodeToNative(
+              context = ctx,
+              uri = uri,
+              engine = engine,
+              deckIndex = deckIndex,
+              runAnalysis = shouldAnalyze,
+            )
+          result
+            .onSuccess { meta ->
+              val finalTitle = knownTitle ?: meta.displayName
+              val finalArtist = knownArtist ?: existingRecord.artist.takeIf { it.isNotBlank() } ?: "Local File"
+              val trackRecord =
+                repo.ensureTrackRecord(
+                  uri = uriStr,
+                  title = finalTitle,
+                  durationMs = (meta.durationSeconds * 1000f).toLong(),
+                  artist = finalArtist,
+                )
+              val analysis = meta.analysis
+              val savedBpm = analysis?.bpm ?: trackRecord.bpm
+              val savedKey = analysis?.camelotKey ?: trackRecord.musicalKey
+              val savedOffset = analysis?.beatOffsetMs ?: trackRecord.beatOffsetMs
+              if (analysis != null) {
+                repo.saveAnalysis(uriStr, savedBpm, savedKey, savedOffset)
               }
-            updateDeck(deckIndex) {
-              it.copy(
-                isLoading = false,
-                errorMessage = reason,
-              )
+              val savedCues = repo.getHotCues(uriStr)
+              val savedLoop = repo.getSavedLoop(uriStr)
+
+              updateDeck(deckIndex) {
+                it.copy(
+                  trackUri = uriStr,
+                  trackName = finalTitle,
+                  trackArtist = finalArtist,
+                  trackSampleRate = meta.sampleRate,
+                  isLoading = false,
+                  isAnalyzing = false,
+                  errorMessage = null,
+                  isPlaying = false,
+                  progressFraction = 0f,
+                  positionSeconds = 0f,
+                  durationSeconds = meta.durationSeconds,
+                  waveformPeaks = meta.waveformPeaks,
+                  bpm = savedBpm,
+                  musicalKey = savedKey,
+                  beatOffsetMs = savedOffset,
+                  hotCues = savedCues,
+                  loopInMs = savedLoop?.inPositionMs,
+                  loopOutMs = savedLoop?.outPositionMs,
+                  activeLoopBeats = null,
+                  isLoopActive = false,
+                  platterAngleDeg = 0f,
+                )
+              }
+
+              ensureEngineStarted()
+              savedBpm?.let { engine.setFxBpm(deckIndex, it * getDeck(deckIndex).pitchRate) }
+              if (meta.truncated) {
+                val deckLabel = if (deckIndex == NativeAudioEngine.DECK_A) "A" else "B"
+                val mins = (meta.durationSeconds / 60f).toInt()
+                _uiState.update {
+                  it.copy(infoBannerMessage = "Deck $deckLabel loaded first $mins min of long mix.")
+                }
+              }
             }
-            _uiState.update {
-              it.copy(infoBannerMessage = "Deck $deckLabel load failed: $reason")
+            .onFailure { err ->
+              val deckLabel = if (deckIndex == NativeAudioEngine.DECK_A) "A" else "B"
+              val reason =
+                when (err) {
+                  is SecurityException -> "Permission denied — re-scan Library or pick from storage"
+                  else -> err.message ?: "Unsupported or unreadable audio file"
+                }
+              updateDeck(deckIndex) {
+                it.copy(isLoading = false, isAnalyzing = false, errorMessage = reason)
+              }
+              _uiState.update {
+                it.copy(infoBannerMessage = "Deck $deckLabel load failed: $reason")
+              }
             }
-          }
+        } else {
+          // Graceful fallback when native library is unavailable (e.g. unit tests)
+          val result = AudioDecoder.decode(ctx, uri)
+          result
+            .onSuccess { decoded ->
+              val trackRecord =
+                repo.ensureTrackRecord(
+                  uri = uriStr,
+                  title = knownTitle ?: decoded.displayName,
+                  durationMs = (decoded.durationSeconds * 1000f).toLong(),
+                  artist = knownArtist ?: "Local File",
+                )
+              updateDeck(deckIndex) {
+                it.copy(
+                  trackUri = uriStr,
+                  trackName = trackRecord.title,
+                  trackArtist = trackRecord.artist,
+                  trackSampleRate = decoded.sampleRate,
+                  isLoading = false,
+                  errorMessage = null,
+                  isPlaying = false,
+                  progressFraction = 0f,
+                  positionSeconds = 0f,
+                  durationSeconds = decoded.durationSeconds,
+                  waveformPeaks = decoded.waveformPeaks,
+                  bpm = trackRecord.bpm,
+                  musicalKey = trackRecord.musicalKey,
+                  beatOffsetMs = trackRecord.beatOffsetMs,
+                  platterAngleDeg = 0f,
+                )
+              }
+            }
+            .onFailure { err ->
+              val deckLabel = if (deckIndex == NativeAudioEngine.DECK_A) "A" else "B"
+              val reason = err.message ?: "Unsupported or unreadable audio file"
+              updateDeck(deckIndex) { it.copy(isLoading = false, errorMessage = reason) }
+              _uiState.update { it.copy(infoBannerMessage = "Deck $deckLabel load failed: $reason") }
+            }
+        }
       }
   }
 

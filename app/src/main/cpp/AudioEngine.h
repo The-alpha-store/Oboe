@@ -46,6 +46,17 @@ public:
     void stop();
 
     void loadTrack(int32_t deckIndex, std::vector<float>&& pcmStereo, int64_t frameCount, int32_t sampleRate);
+    bool beginTrackLoad(int32_t deckIndex, int32_t sampleRate, int64_t estimatedFrames);
+    bool appendTrackChunk(int32_t deckIndex, const float* pcmInterleaved, int32_t floatCount);
+    bool analyzeStagingTrack(
+        int32_t deckIndex,
+        float& outBpm,
+        float& outBeatOffsetMs,
+        int32_t& outKeyIndex,
+        float& outConfidence
+    );
+    int64_t finishTrackLoad(int32_t deckIndex);
+    void cancelTrackLoad(int32_t deckIndex);
     void unloadTrack(int32_t deckIndex);
 
     void setPlaying(int32_t deckIndex, bool playing) noexcept;
@@ -143,6 +154,8 @@ private:
     std::vector<RetiredBuffer> retiredBuffers_;
 
     std::array<Deck, kDeckCount> decks_;
+    std::array<std::vector<float>, kDeckCount> stagingSamples_;
+    std::array<int32_t, kDeckCount> stagingSampleRates_{48000, 48000};
     SamplePlayer samplePlayer_;
 
     std::atomic<float> crossfader_{0.0f};

@@ -104,6 +104,45 @@ class NativeAudioEngine {
     }
   }
 
+  fun beginTrackLoad(deckIndex: Int, sampleRate: Int, estimatedFrames: Long): Boolean {
+    if (nativeHandle == 0L) return false
+    return nativeBeginTrackLoad(nativeHandle, deckIndex, sampleRate, estimatedFrames)
+  }
+
+  fun appendTrackChunk(deckIndex: Int, chunk: FloatArray, floatCount: Int): Boolean {
+    if (nativeHandle == 0L) return false
+    return nativeAppendTrackChunk(nativeHandle, deckIndex, chunk, floatCount)
+  }
+
+  fun analyzeStagingTrack(deckIndex: Int): TrackAnalysisResult {
+    if (nativeHandle == 0L) {
+      return TrackAnalysisResult(bpm = null, beatOffsetMs = 0L, camelotKey = null, confidence = 0f)
+    }
+    val out = FloatArray(4)
+    nativeAnalyzeStagingTrack(nativeHandle, deckIndex, out)
+    val bpm = out[0].takeIf { it in 50f..220f }
+    val beatOffsetMs = out[1].coerceAtLeast(0f).toLong()
+    val keyIdx = out[2].toInt()
+    val confidence = out[3].coerceIn(0f, 1f)
+    return TrackAnalysisResult(
+      bpm = bpm,
+      beatOffsetMs = beatOffsetMs,
+      camelotKey = CamelotWheel.fromKeyIndex(keyIdx),
+      confidence = confidence,
+    )
+  }
+
+  fun finishTrackLoad(deckIndex: Int): Long {
+    if (nativeHandle == 0L) return 0L
+    return nativeFinishTrackLoad(nativeHandle, deckIndex)
+  }
+
+  fun cancelTrackLoad(deckIndex: Int) {
+    if (nativeHandle != 0L) {
+      nativeCancelTrackLoad(nativeHandle, deckIndex)
+    }
+  }
+
   fun unloadTrack(deckIndex: Int) {
     if (nativeHandle != 0L) {
       nativeUnloadTrack(nativeHandle, deckIndex)
@@ -420,6 +459,25 @@ class NativeAudioEngine {
     frameCount: Long,
     sampleRate: Int,
   )
+  private external fun nativeBeginTrackLoad(
+    handle: Long,
+    deckIndex: Int,
+    sampleRate: Int,
+    estimatedFrames: Long,
+  ): Boolean
+  private external fun nativeAppendTrackChunk(
+    handle: Long,
+    deckIndex: Int,
+    chunkArray: FloatArray,
+    floatCount: Int,
+  ): Boolean
+  private external fun nativeAnalyzeStagingTrack(
+    handle: Long,
+    deckIndex: Int,
+    outArray: FloatArray,
+  )
+  private external fun nativeFinishTrackLoad(handle: Long, deckIndex: Int): Long
+  private external fun nativeCancelTrackLoad(handle: Long, deckIndex: Int)
   private external fun nativeUnloadTrack(handle: Long, deckIndex: Int)
   private external fun nativeSetPlaying(handle: Long, deckIndex: Int, playing: Boolean)
   private external fun nativeCue(handle: Long, deckIndex: Int)

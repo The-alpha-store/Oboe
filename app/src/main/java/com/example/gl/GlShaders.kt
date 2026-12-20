@@ -199,7 +199,18 @@ object GlShaders {
     void main() {
       vec2 centered = vUv * 2.0 - 1.0;
       if (length(centered) > 1.0) discard;
-      fragColor = texture(uTex, vec2(vUv.x, 1.0 - vUv.y));
+      fragColor = texture(uTex, vUv);
+    }
+  """
+
+  const val LCD_FS = """#version 300 es
+    precision highp float;
+    in vec2 vUv;
+    uniform sampler2D uTex;
+    out vec4 fragColor;
+
+    void main() {
+      fragColor = texture(uTex, vUv);
     }
   """
 

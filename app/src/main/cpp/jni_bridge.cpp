@@ -61,6 +61,83 @@ Java_com_example_audio_NativeAudioEngine_nativeLoadTrack(
     engine->loadTrack(deckIndex, std::move(samples), frameCount, sampleRate);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeBeginTrackLoad(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint deckIndex,
+    jint sampleRate,
+    jlong estimatedFrames
+) {
+    auto* engine = fromHandle(handle);
+    if (!engine) return JNI_FALSE;
+    return engine->beginTrackLoad(deckIndex, sampleRate, estimatedFrames) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeAppendTrackChunk(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jint deckIndex,
+    jfloatArray chunkArray,
+    jint floatCount
+) {
+    auto* engine = fromHandle(handle);
+    if (!engine || !chunkArray || floatCount <= 0) return JNI_FALSE;
+    const jsize arrLen = env->GetArrayLength(chunkArray);
+    const jint safeCount = (floatCount < arrLen) ? floatCount : arrLen;
+    jfloat* ptr = env->GetFloatArrayElements(chunkArray, nullptr);
+    if (!ptr) return JNI_FALSE;
+    const bool ok = engine->appendTrackChunk(deckIndex, ptr, safeCount);
+    env->ReleaseFloatArrayElements(chunkArray, ptr, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeAnalyzeStagingTrack(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jint deckIndex,
+    jfloatArray outArray
+) {
+    auto* engine = fromHandle(handle);
+    if (!engine || !outArray || env->GetArrayLength(outArray) < 4) return;
+    float bpm = 0.0f;
+    float beatOffsetMs = 0.0f;
+    int32_t keyIndex = -1;
+    float confidence = 0.0f;
+    if (engine->analyzeStagingTrack(deckIndex, bpm, beatOffsetMs, keyIndex, confidence)) {
+        jfloat data[4] = {bpm, beatOffsetMs, static_cast<jfloat>(keyIndex), confidence};
+        env->SetFloatArrayRegion(outArray, 0, 4, data);
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeFinishTrackLoad(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint deckIndex
+) {
+    auto* engine = fromHandle(handle);
+    if (!engine) return 0;
+    return static_cast<jlong>(engine->finishTrackLoad(deckIndex));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeCancelTrackLoad(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle,
+    jint deckIndex
+) {
+    auto* engine = fromHandle(handle);
+    if (engine) engine->cancelTrackLoad(deckIndex);
+}
+
 JNIEXPORT void JNICALL
 Java_com_example_audio_NativeAudioEngine_nativeUnloadTrack(
     JNIEnv* /*env*/,

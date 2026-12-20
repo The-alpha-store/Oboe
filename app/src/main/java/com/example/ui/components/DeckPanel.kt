@@ -337,7 +337,7 @@ fun DeckPanel(
     ) {
       // Transport cluster: SYNC, CUE, PLAY/PAUSE
       Column(
-        modifier = Modifier.width(56.dp).fillMaxHeight(),
+        modifier = Modifier.width(74.dp).fillMaxHeight(),
         verticalArrangement = Arrangement.spacedBy(3.dp),
       ) {
         Surface(
@@ -390,8 +390,8 @@ fun DeckPanel(
           ) {
             Text(
               text = "CUE",
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.2.sp),
-              color = if (state.isLoaded) Color.White else TextMuted,
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.8.sp, letterSpacing = 0.2.sp),
+              color = if (state.isLoaded) Color.White else TextSecondary,
               maxLines = 1,
             )
           }
@@ -409,11 +409,11 @@ fun DeckPanel(
               contentDescription = if (state.isPlaying) "Pause" else "Play",
               tint =
                 when {
-                  !state.isLoaded -> TextMuted
+                  !state.isLoaded -> TextSecondary
                   state.isPlaying -> MeterGreen
                   else -> Color.White
                 },
-              modifier = Modifier.size(16.dp),
+              modifier = Modifier.size(18.dp),
             )
           }
         }
@@ -875,41 +875,41 @@ private fun HardwareRingButton(
       // Ambient outer LED glow bloom
       if (enabled && active) {
         drawCircle(
-          brush = Brush.radialGradient(listOf(effectiveRing.copy(alpha = 0.45f), Color.Transparent), c, radius * 1.15f),
-          radius = radius * 1.15f,
+          brush = Brush.radialGradient(listOf(effectiveRing.copy(alpha = 0.55f), Color.Transparent), c, radius * 1.18f),
+          radius = radius * 1.18f,
           center = c,
         )
       }
 
       // Dark outer bezel well
-      drawCircle(color = Color(0xFF07090D), radius = radius, center = c)
+      drawCircle(color = Color(0xFF0A0D12), radius = radius, center = c)
 
       // Illuminated tactile ring border
       drawCircle(
-        color = if (active) effectiveRing else effectiveRing.copy(alpha = 0.72f),
-        radius = radius * 0.89f,
+        color = if (active) effectiveRing else effectiveRing.copy(alpha = if (enabled) 0.85f else 0.35f),
+        radius = radius * 0.90f,
         center = c,
-        style = Stroke(width = if (active) 2.4.dp.toPx() else 1.8.dp.toPx()),
+        style = Stroke(width = if (active) 2.6.dp.toPx() else 2.0.dp.toPx()),
       )
 
-      // Brushed machined metallic center disc
+      // Brushed machined metallic center disc (brighter silver sheen for high contrast)
       drawCircle(
         brush =
           Brush.radialGradient(
             colors =
-              if (active) listOf(Color(0xFF3E495A), Color(0xFF1F2632), Color(0xFF11151D))
-              else listOf(Color(0xFF343C4A), Color(0xFF1A202B), Color(0xFF0D1117)),
-            center = Offset(c.x - radius * 0.22f, c.y - radius * 0.26f),
-            radius = radius * 1.25f,
+              if (active) listOf(Color(0xFF566277), Color(0xFF2B3444), Color(0xFF151B24))
+              else listOf(Color(0xFF434E60), Color(0xFF232B38), Color(0xFF12171F)),
+            center = Offset(c.x - radius * 0.24f, c.y - radius * 0.28f),
+            radius = radius * 1.3f,
           ),
-        radius = radius * 0.74f,
+        radius = radius * 0.76f,
         center = c,
       )
       drawCircle(
-        brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.Transparent)),
-        radius = radius * 0.73f,
+        brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.40f), Color.Transparent)),
+        radius = radius * 0.75f,
         center = c,
-        style = Stroke(width = 0.7.dp.toPx()),
+        style = Stroke(width = 0.8.dp.toPx()),
       )
     }
     content()

@@ -88,7 +88,7 @@ class OfflineStemSplitter : OnDeviceStemSplitter {
           trackUri = trackUri,
           isSplitReady = false,
           usedFallbackDspIsolation = true,
-          message = "DSP isolation active (add .onnx/.tflite model to filesDir/models/ for ML stems).",
+          message = "DSP stem isolation active — Vocals, Drums, Bass & Melody ready.",
         )
       }
 

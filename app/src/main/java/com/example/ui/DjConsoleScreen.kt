@@ -37,10 +37,12 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -538,16 +540,22 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       }
     }
 
-    // Subtle floating toast banner (for saved mix confirmation, etc.)
+    // Slim non-blocking floating toast pill docked under the top bar (never covers transport controls).
+    LaunchedEffect(uiState.infoBannerMessage) {
+      if (uiState.infoBannerMessage != null) {
+        delay(4500L)
+        viewModel.dismissInfoBanner()
+      }
+    }
     AnimatedVisibility(
       visible = uiState.infoBannerMessage != null,
-      modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+      modifier = Modifier.align(Alignment.TopCenter).padding(top = 54.dp, start = 20.dp, end = 20.dp),
     ) {
       Row(
         modifier =
-          Modifier.clip(RoundedCornerShape(8.dp))
-            .background(ControlWell.copy(alpha = 0.94f))
-            .border(1.dp, HairlineBorder, RoundedCornerShape(8.dp))
+          Modifier.clip(RoundedCornerShape(20.dp))
+            .background(Color(0xF0101620))
+            .border(1.dp, DeckACyan.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
             .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -555,6 +563,8 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
           text = uiState.infoBannerMessage.orEmpty(),
           style = MaterialTheme.typography.labelSmall,
           color = TextPrimary,
+          maxLines = 2,
+          modifier = Modifier.weight(1f, fill = false),
         )
         IconButton(onClick = viewModel::dismissInfoBanner, modifier = Modifier.size(32.dp)) {
           Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(14.dp))
