@@ -87,21 +87,72 @@ fun DualWaveformBar(
       val halfH = size.height / 2f
       val centerX = size.width / 2f
 
+      // Subtle recessed top/bottom inner vignette for glass-display depth.
+      drawRect(
+        brush = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.48f), Color.Transparent)),
+        topLeft = Offset.Zero,
+        size = Size(size.width, 6.dp.toPx()),
+      )
+      drawRect(
+        brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f))),
+        topLeft = Offset(0f, size.height - 6.dp.toPx()),
+        size = Size(size.width, 6.dp.toPx()),
+      )
+
       // Subtle center horizontal divider between Deck A and Deck B waveforms.
       drawLine(
-        color = HairlineBorder,
+        color = HairlineBorder.copy(alpha = 0.85f),
         start = Offset(0f, halfH),
         end = Offset(size.width, halfH),
         strokeWidth = 0.8.dp.toPx(),
       )
 
+      fun spectralBlend(fracX: Float, baseAccent: Color): Color {
+        // Matches reference: electric cyan/teal on left -> warm amber/orange across right.
+        val t = fracX.coerceIn(0f, 1f)
+        val cool = Color(
+          red = baseAccent.red * 0.35f,
+          green = (0.72f + baseAccent.green * 0.28f).coerceAtMost(1f),
+          blue = (0.85f + baseAccent.blue * 0.15f).coerceAtMost(1f),
+        )
+        val mid = Color(0xFF2EE6A6)
+        val warm = Color(0xFFFF9100)
+        val hot = Color(0xFFFF5A1F)
+        return when {
+          t < 0.38f -> {
+            val k = t / 0.38f
+            Color(
+              red = cool.red + (mid.red - cool.red) * k,
+              green = cool.green + (mid.green - cool.green) * k,
+              blue = cool.blue + (mid.blue - cool.blue) * k,
+            )
+          }
+          t < 0.68f -> {
+            val k = (t - 0.38f) / 0.30f
+            Color(
+              red = mid.red + (warm.red - mid.red) * k,
+              green = mid.green + (warm.green - mid.green) * k,
+              blue = mid.blue + (warm.blue - mid.blue) * k,
+            )
+          }
+          else -> {
+            val k = (t - 0.68f) / 0.32f
+            Color(
+              red = warm.red + (hot.red - warm.red) * k,
+              green = warm.green + (hot.green - warm.green) * k,
+              blue = warm.blue + (hot.blue - warm.blue) * k,
+            )
+          }
+        }
+      }
+
       fun drawDeckLane(deck: DeckUiState, topY: Float, laneH: Float, accent: Color, altAccent: Color) {
         val midY = topY + laneH / 2f
-        val barCount = 96
-        val gap = 1.dp.toPx()
+        val barCount = 112
+        val gap = 0.85.dp.toPx()
         val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(1f)
 
-        // Show scrolling window centered around current playhead (approx 22 seconds window or full track).
+        // Show scrolling window centered around current playhead (approx 24 seconds window or full track).
         val visibleSpan = if (deck.durationSeconds > 24f) 24f / deck.durationSeconds else 1f
         val startFrac = deck.progressFraction - visibleSpan * 0.5f
 
@@ -122,10 +173,10 @@ fun DualWaveformBar(
               val x = ((tSec / deck.durationSeconds - startFrac) / visibleSpan) * size.width
               val isBar = beatIdx % 4 == 0
               drawLine(
-                color = if (isBar) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
+                color = if (isBar) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
                 start = Offset(x, topY + 1.dp.toPx()),
                 end = Offset(x, topY + laneH - 1.dp.toPx()),
-                strokeWidth = if (isBar) 1.dp.toPx() else 0.6.dp.toPx(),
+                strokeWidth = if (isBar) 1.dp.toPx() else 0.55.dp.toPx(),
               )
             }
             beatIdx++
@@ -142,14 +193,14 @@ fun DualWaveformBar(
           val rx = ((f1 - startFrac) / visibleSpan) * size.width
           if (rx > 0f && lx < size.width) {
             drawRect(
-              color = (if (deck.isLoopActive) MeterGreen else accent).copy(alpha = 0.22f),
+              color = (if (deck.isLoopActive) MeterGreen else accent).copy(alpha = 0.24f),
               topLeft = Offset(lx.coerceAtLeast(0f), topY),
               size = Size((rx.coerceAtMost(size.width) - lx.coerceAtLeast(0f)).coerceAtLeast(1f), laneH),
             )
           }
         }
 
-        // Frequency-tinted waveform bars (deep low, bright mid, crisp white transient peaks).
+        // Spectral frequency-tinted waveform bars matching reference image.
         val peaks = deck.waveformPeaks
         for (i in 0 until barCount) {
           val localFrac = i.toFloat() / (barCount - 1).toFloat()
@@ -171,67 +222,57 @@ fun DualWaveformBar(
             }
 
           if (amp > 0f) {
-            val h = (amp * laneH * 0.44f).coerceAtLeast(1.dp.toPx())
-            val isPlayed = x < centerX
+            val h = (amp * laneH * 0.45f).coerceAtLeast(1.dp.toPx())
             if (!deck.isLoaded) {
               drawRoundRect(
-                color = HairlineBorder.copy(alpha = 0.55f),
+                color = HairlineBorder.copy(alpha = 0.42f),
                 topLeft = Offset(x, midY - h),
                 size = Size(barW, h * 2f),
-                cornerRadius = CornerRadius(0.6.dp.toPx()),
+                cornerRadius = CornerRadius(0.5.dp.toPx()),
               )
             } else {
-              // Estimate local transient energy from neighbor slope for high/mid/low tinting.
               val prevPeak = if (pIdx > 0) peaks[pIdx - 1] else amp
               val nextPeak = if (pIdx in 0 until peaks.lastIndex) peaks[pIdx + 1] else amp
               val transient = (kotlin.math.abs(amp - prevPeak) + kotlin.math.abs(amp - nextPeak)) * 0.5f
 
-              val alphaScale = if (isPlayed) 0.96f else 0.58f
+              val spec = spectralBlend(localFrac, accent)
+              val isPlayed = x < centerX
+              val alphaScale = if (isPlayed) 0.96f else 0.72f
               val lowColor = Color(
-                red = accent.red * 0.52f,
-                green = accent.green * 0.52f,
-                blue = accent.blue * 0.65f,
+                red = spec.red * 0.58f,
+                green = spec.green * 0.58f,
+                blue = spec.blue * 0.68f,
                 alpha = alphaScale,
               )
-              val midColor = accent.copy(alpha = alphaScale)
-              val highColor = Color.White.copy(alpha = if (isPlayed) 0.88f else 0.52f)
+              val midColor = spec.copy(alpha = alphaScale)
+              val highColor = Color.White.copy(alpha = if (isPlayed) 0.9f else 0.6f)
 
-              // Outer low-frequency body (deep saturated tone).
+              // Outer body (deep saturated low energy).
               drawRoundRect(
                 color = lowColor,
                 topLeft = Offset(x, midY - h),
                 size = Size(barW, h * 2f),
-                cornerRadius = CornerRadius(0.6.dp.toPx()),
+                cornerRadius = CornerRadius(0.55.dp.toPx()),
               )
-
-              // Inner mid-frequency core (bright deck accent).
-              val midH = (h * (0.48f + 0.34f * amp)).coerceAtLeast(0.8.dp.toPx())
+              // Inner bright core (mid energy).
+              val midH = (h * (0.45f + 0.36f * amp)).coerceAtLeast(0.8.dp.toPx())
               drawRoundRect(
                 color = midColor,
                 topLeft = Offset(x, midY - midH),
                 size = Size(barW, midH * 2f),
-                cornerRadius = CornerRadius(0.5.dp.toPx()),
+                cornerRadius = CornerRadius(0.45.dp.toPx()),
               )
-
-              // Crisp white peak highlight on sharp transients / high-energy hits.
-              if (transient > 0.14f || amp > 0.78f) {
-                val capH = (h * 0.24f).coerceIn(1.dp.toPx(), 3.dp.toPx())
-                drawRect(
-                  color = highColor,
-                  topLeft = Offset(x, midY - h),
-                  size = Size(barW, capH),
-                )
-                drawRect(
-                  color = highColor,
-                  topLeft = Offset(x, midY + h - capH),
-                  size = Size(barW, capH),
-                )
+              // Crisp white transient peaks.
+              if (transient > 0.13f || amp > 0.76f) {
+                val capH = (h * 0.22f).coerceIn(1.dp.toPx(), 2.8.dp.toPx())
+                drawRect(color = highColor, topLeft = Offset(x, midY - h), size = Size(barW, capH))
+                drawRect(color = highColor, topLeft = Offset(x, midY + h - capH), size = Size(barW, capH))
               }
             }
           }
         }
 
-        // Hot Cue triangular markers along waveform edge.
+        // Hot Cue triangular markers along top and bottom lane edges.
         if (deck.isLoaded && deck.durationSeconds > 0f) {
           val durMs = deck.durationSeconds * 1000f
           for (cue in deck.hotCues) {
@@ -239,14 +280,22 @@ fun DualWaveformBar(
             val cx = ((cf - startFrac) / visibleSpan) * size.width
             if (cx in 0f..size.width) {
               val col = cueColorFromHex(cue.colorHex, accent)
-              val tri =
+              val topTri =
                 Path().apply {
-                  moveTo(cx, topY + 4.dp.toPx())
+                  moveTo(cx, topY + 4.5.dp.toPx())
                   lineTo(cx - 3.dp.toPx(), topY)
                   lineTo(cx + 3.dp.toPx(), topY)
                   close()
                 }
-              drawPath(tri, color = col)
+              val botTri =
+                Path().apply {
+                  moveTo(cx, topY + laneH - 4.5.dp.toPx())
+                  lineTo(cx - 3.dp.toPx(), topY + laneH)
+                  lineTo(cx + 3.dp.toPx(), topY + laneH)
+                  close()
+                }
+              drawPath(topTri, color = col)
+              drawPath(botTri, color = col.copy(alpha = 0.85f))
             }
           }
         }
@@ -256,14 +305,14 @@ fun DualWaveformBar(
           val gx = ((deck.ghostProgressFraction - startFrac) / visibleSpan) * size.width
           if (gx in 0f..size.width) {
             drawLine(
-              color = accent.copy(alpha = 0.72f),
+              color = accent.copy(alpha = 0.78f),
               start = Offset(gx, topY + 2.dp.toPx()),
               end = Offset(gx, topY + laneH - 2.dp.toPx()),
               strokeWidth = 1.6.dp.toPx(),
               pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f),
             )
             drawCircle(
-              color = accent.copy(alpha = 0.85f),
+              color = accent.copy(alpha = 0.9f),
               radius = 2.6.dp.toPx(),
               center = Offset(gx, topY + 3.dp.toPx()),
             )
@@ -271,19 +320,19 @@ fun DualWaveformBar(
         }
       }
 
-      drawDeckLane(deckA, 0f, halfH, DeckACyan, DeckACyan.copy(alpha = 0.48f))
-      drawDeckLane(deckB, halfH, halfH, DeckBAmber, DeckBAmber.copy(alpha = 0.48f))
+      drawDeckLane(deckA, 0f, halfH, DeckACyan, DeckACyan.copy(alpha = 0.56f))
+      drawDeckLane(deckB, halfH, halfH, DeckBAmber, DeckBAmber.copy(alpha = 0.56f))
 
-      // Subtle center glow gradient & crisp shared playhead needle.
+      // Subtle glowing center playhead needle.
       drawRect(
         brush =
           Brush.horizontalGradient(
-            colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.08f), Color.Transparent),
-            startX = centerX - 10.dp.toPx(),
-            endX = centerX + 10.dp.toPx(),
+            colors = listOf(Color.Transparent, Color(0xFFFF4B5C).copy(alpha = 0.16f), Color.White.copy(alpha = 0.14f), Color.Transparent),
+            startX = centerX - 11.dp.toPx(),
+            endX = centerX + 11.dp.toPx(),
           ),
-        topLeft = Offset(centerX - 10.dp.toPx(), 0f),
-        size = Size(20.dp.toPx(), size.height),
+        topLeft = Offset(centerX - 11.dp.toPx(), 0f),
+        size = Size(22.dp.toPx(), size.height),
       )
       drawLine(
         color = TextPrimary,

@@ -129,9 +129,9 @@ fun CenterMixerPanel(
         Text("B", style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp, lineHeight = 14.sp), color = DeckBAmber)
       }
 
-      // Upper DSP section: [VU A] [Knobs A] [Knobs B] [VU B]
+      // Upper DSP section: [VU A] [Knobs A] | [Knobs B] [VU B]
       Row(
-        modifier = Modifier.weight(1.42f).fillMaxWidth().padding(vertical = 2.dp),
+        modifier = Modifier.weight(1.48f).fillMaxWidth().padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -140,7 +140,8 @@ fun CenterMixerPanel(
           peakR = deckA.peakHoldR,
           rmsL = deckA.rmsL,
           rmsR = deckA.rmsR,
-          modifier = Modifier.width(12.dp).padding(vertical = 4.dp),
+          segments = 20,
+          modifier = Modifier.width(14.dp).padding(vertical = 2.dp),
         )
 
         Column(
@@ -154,6 +155,11 @@ fun CenterMixerPanel(
           KnobColumn("LOW", deckA.eqLowDb, -24f..6f, onLowA, 0f, DeckACyan, "mixer_low_a", knobSize, bipolar = false)
           KnobColumn("LPF/HPF", deckA.filterKnob, -1f..1f, onFilterA, 0f, DeckACyan, "mixer_filter_a", knobSize, bipolar = true)
         }
+
+        // Subtle vertical center groove separating channel strips A and B.
+        Box(
+          modifier = Modifier.width(0.75.dp).fillMaxHeight(0.88f).border(0.4.dp, HairlineSubtle)
+        )
 
         Column(
           modifier = Modifier.fillMaxHeight(),
@@ -172,7 +178,8 @@ fun CenterMixerPanel(
           peakR = deckB.peakHoldR,
           rmsL = deckB.rmsL,
           rmsR = deckB.rmsR,
-          modifier = Modifier.width(12.dp).padding(vertical = 4.dp),
+          segments = 20,
+          modifier = Modifier.width(14.dp).padding(vertical = 2.dp),
         )
       }
 

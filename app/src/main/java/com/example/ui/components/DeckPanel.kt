@@ -132,25 +132,35 @@ fun DeckPanel(
       modifier = Modifier.weight(1f).fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      // Deck badge & quick load tap
+      // Deck badge & quick load tap with subtle ambient glow ring.
       Column(
-        modifier = Modifier.fillMaxHeight().width(36.dp),
+        modifier = Modifier.fillMaxHeight().width(38.dp),
         verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        Surface(
-          onClick = onLoadClick,
-          shape = CircleShape,
-          color = accentContainer,
-          border = BorderStroke(1.2.dp, accentColor),
-          modifier = Modifier.size(30.dp).testTag("${deckTag}_load_button"),
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier =
+            Modifier.size(36.dp)
+              .background(
+                brush = Brush.radialGradient(listOf(accentColor.copy(alpha = 0.34f), Color.Transparent)),
+                shape = CircleShape,
+              ),
         ) {
-          Box(contentAlignment = Alignment.Center) {
-            Text(
-              text = state.label,
-              style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp),
-              color = accentColor,
-            )
+          Surface(
+            onClick = onLoadClick,
+            shape = CircleShape,
+            color = accentContainer,
+            border = BorderStroke(1.5.dp, accentColor),
+            modifier = Modifier.size(31.dp).testTag("${deckTag}_load_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Text(
+                text = state.label,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                color = accentColor,
+              )
+            }
           }
         }
 
@@ -278,12 +288,20 @@ fun DeckPanel(
           color = TextMuted,
         )
         val pct = (state.pitchRate - 1f) * 100f
-        Text(
-          text = String.format(Locale.US, "%s%.1f%%", if (pct >= 0f) "+" else "", pct),
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp),
-          color = if (kotlin.math.abs(pct) < 0.05f) TextSecondary else accentColor,
-          maxLines = 1,
-        )
+        Box(
+          modifier =
+            Modifier.clip(RoundedCornerShape(3.dp))
+              .background(Color(0xFF0A0D12))
+              .border(0.6.dp, if (kotlin.math.abs(pct) < 0.05f) HairlineSubtle else accentColor.copy(alpha = 0.6f), RoundedCornerShape(3.dp))
+              .padding(horizontal = 3.dp, vertical = 1.dp),
+        ) {
+          Text(
+            text = String.format(Locale.US, "%s%.1f%%", if (pct >= 0f) "+" else "", pct),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.8.sp),
+            color = if (kotlin.math.abs(pct) < 0.05f) TextSecondary else accentColor,
+            maxLines = 1,
+          )
+        }
       }
     }
 
@@ -417,16 +435,28 @@ fun DeckPanel(
                 Modifier.weight(1f)
                   .fillMaxHeight()
                   .clip(RoundedCornerShape(5.dp))
-                  .background(if (isSet) padColor.copy(alpha = 0.25f) else ControlWell)
-                  .border(1.dp, if (isSet) padColor else padColor.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
+                  .background(
+                    Brush.verticalGradient(
+                      if (isSet) {
+                        listOf(padColor.copy(alpha = 0.34f), padColor.copy(alpha = 0.16f))
+                      } else {
+                        listOf(Color(0xFF1A202A), Color(0xFF0D1117))
+                      }
+                    )
+                  )
+                  .border(
+                    width = if (isSet) 1.3.dp else 1.dp,
+                    color = if (isSet) padColor else padColor.copy(alpha = 0.58f),
+                    shape = RoundedCornerShape(5.dp),
+                  )
                   .then(padModifier)
                   .testTag("${deckTag}_hot_cue_$slot"),
               contentAlignment = Alignment.Center,
             ) {
               Text(
                 text = "$slot",
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                color = if (isSet) padColor else TextSecondary,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
+                color = if (isSet) Color.White else padColor.copy(alpha = 0.9f),
               )
             }
           }

@@ -198,13 +198,18 @@ jobs:
           echo "release_apk=${OUT_DIR}/${RELEASE_NAME}" >> "${GITHUB_OUTPUT}"
           ls -lh "${OUT_DIR}"
 
-      - name: Upload APK artifacts
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DeckLab-APKs-${{ steps.apks.outputs.short_sha }}
-          path: |
-            ${{ steps.apks.outputs.debug_apk }}
-            ${{ steps.apks.outputs.release_apk }}
+          name: DeckLab-debug-${{ steps.apks.outputs.short_sha }}
+          path: ${{ steps.apks.outputs.debug_apk }}
+          retention-days: 30
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeckLab-release-${{ steps.apks.outputs.short_sha }}
+          path: ${{ steps.apks.outputs.release_apk }}
           retention-days: 30
 
       - name: Prepare release notes

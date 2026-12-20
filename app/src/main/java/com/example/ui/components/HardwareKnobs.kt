@@ -75,12 +75,18 @@ fun Modifier.brushedMetalSurface(
         y += stepPx
         idx++
       }
-      // Subtle top rim highlight.
+      // Subtle top rim highlight & bottom bevel shadow.
       drawLine(
-        color = Color.White.copy(alpha = 0.09f),
-        start = Offset(0f, 0.5f),
-        end = Offset(size.width, 0.5f),
-        strokeWidth = 1f,
+        color = Color.White.copy(alpha = 0.11f),
+        start = Offset(0f, 0.7f),
+        end = Offset(size.width, 0.7f),
+        strokeWidth = 1.2f,
+      )
+      drawLine(
+        color = Color.Black.copy(alpha = 0.45f),
+        start = Offset(0f, size.height - 0.7f),
+        end = Offset(size.width, size.height - 0.7f),
+        strokeWidth = 1.4f,
       )
     }
   }
@@ -143,18 +149,22 @@ fun RotaryKnob(
         style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
       )
 
-      // 12 o'clock center detent tick mark for tactile reset reference.
-      val detentInner = center.y - arcRadius + 1.5.dp.toPx()
-      val detentOuter = center.y - arcRadius - 2.dp.toPx()
-      drawLine(
-        color = ChromeLight.copy(alpha = 0.55f),
-        start = Offset(center.x, detentInner),
-        end = Offset(center.x, detentOuter),
-        strokeWidth = 1.dp.toPx(),
-        cap = StrokeCap.Round,
-      )
+      // Subtle radial scale dots around knob collar.
+      val dotRadius = arcRadius + 0.6.dp.toPx()
+      for (i in 0..8) {
+        val a = (startAngle + (i / 8f) * sweepTotal) * (PI / 180.0)
+        val isCenter = i == 4
+        drawCircle(
+          color = if (isCenter) ChromeLight.copy(alpha = 0.78f) else HairlineBorder.copy(alpha = 0.9f),
+          radius = if (isCenter) 1.2.dp.toPx() else 0.7.dp.toPx(),
+          center = Offset(
+            center.x + (dotRadius * cos(a)).toFloat(),
+            center.y + (dotRadius * sin(a)).toFloat(),
+          ),
+        )
+      }
 
-      // Active glowing arc.
+      // Active glowing arc (with soft outer bloom).
       val arcStart = if (bipolar) 270f else startAngle
       val arcSweep =
         if (bipolar) {
@@ -164,53 +174,87 @@ fun RotaryKnob(
         }
       if (kotlin.math.abs(arcSweep) > 1f) {
         drawArc(
+          color = accentColor.copy(alpha = 0.28f),
+          startAngle = arcStart,
+          sweepAngle = arcSweep,
+          useCenter = false,
+          topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
+          size = Size(arcRadius * 2f, arcRadius * 2f),
+          style = Stroke(width = 4.2.dp.toPx(), cap = StrokeCap.Round),
+        )
+        drawArc(
           color = accentColor,
           startAngle = arcStart,
           sweepAngle = arcSweep,
           useCenter = false,
           topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
           size = Size(arcRadius * 2f, arcRadius * 2f),
-          style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
+          style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
         )
       }
 
-      // Metallic knob body with radial sheen.
+      // Cast drop shadow behind knob skirt.
       val capRadius = radius * 0.72f
       drawCircle(
-        color = Color(0xFF07090D),
-        radius = capRadius + 1.5.dp.toPx(),
+        color = Color.Black.copy(alpha = 0.68f),
+        radius = capRadius + 1.8.dp.toPx(),
+        center = Offset(center.x, center.y + 1.4.dp.toPx()),
+      )
+
+      // Outer knurled skirt ring (16 machined flutes).
+      drawCircle(
+        color = Color(0xFF0B0E14),
+        radius = capRadius + 1.dp.toPx(),
         center = center,
       )
+      val knurls = 16
+      for (k in 0 until knurls) {
+        val a = (k.toDouble() / knurls.toDouble()) * 2.0 * PI
+        val kx0 = center.x + ((capRadius - 0.8.dp.toPx()) * cos(a)).toFloat()
+        val ky0 = center.y + ((capRadius - 0.8.dp.toPx()) * sin(a)).toFloat()
+        val kx1 = center.x + ((capRadius + 0.7.dp.toPx()) * cos(a)).toFloat()
+        val ky1 = center.y + ((capRadius + 0.7.dp.toPx()) * sin(a)).toFloat()
+        drawLine(
+          color = Color(0xFF3E4756).copy(alpha = 0.65f),
+          start = Offset(kx0, ky0),
+          end = Offset(kx1, ky1),
+          strokeWidth = 0.9.dp.toPx(),
+        )
+      }
+
+      // Machined anodized knob dome with top-left studio specular sheen.
       drawCircle(
         brush =
           Brush.radialGradient(
-            colors = listOf(Color(0xFF3A4352), Color(0xFF1C212A), Color(0xFF11151B)),
-            center = Offset(center.x - capRadius * 0.25f, center.y - capRadius * 0.3f),
-            radius = capRadius * 1.3f,
+            colors = listOf(Color(0xFF4A5568), Color(0xFF1F2530), Color(0xFF0D1117)),
+            center = Offset(center.x - capRadius * 0.28f, center.y - capRadius * 0.32f),
+            radius = capRadius * 1.35f,
           ),
-        radius = capRadius,
+        radius = capRadius * 0.90f,
         center = center,
       )
+      // Fine chrome bevel edge on dome top.
       drawCircle(
-        color = HairlineBorder,
-        radius = capRadius,
+        brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.24f), Color.Transparent)),
+        radius = capRadius * 0.88f,
         center = center,
-        style = Stroke(width = 0.8.dp.toPx()),
+        style = Stroke(width = 0.7.dp.toPx()),
       )
 
-      // Crisp pointer line.
+      // Crisp illuminated pointer line.
       val angleDeg = startAngle + norm * sweepTotal
       val rad = angleDeg * (PI / 180.0)
       val inner = Offset(
-        center.x + (capRadius * 0.32f * cos(rad)).toFloat(),
-        center.y + (capRadius * 0.32f * sin(rad)).toFloat(),
+        center.x + (capRadius * 0.28f * cos(rad)).toFloat(),
+        center.y + (capRadius * 0.28f * sin(rad)).toFloat(),
       )
       val outer = Offset(
-        center.x + (capRadius * 0.90f * cos(rad)).toFloat(),
-        center.y + (capRadius * 0.90f * sin(rad)).toFloat(),
+        center.x + (capRadius * 0.88f * cos(rad)).toFloat(),
+        center.y + (capRadius * 0.88f * sin(rad)).toFloat(),
       )
+      val atDefault = kotlin.math.abs(value - defaultValue) < span * 0.02f
       drawLine(
-        color = if (kotlin.math.abs(value - defaultValue) < span * 0.02f) ChromeLight else accentColor,
+        color = if (atDefault) ChromeLight else accentColor,
         start = inner,
         end = outer,
         strokeWidth = 2.dp.toPx(),
@@ -289,62 +333,91 @@ fun VerticalFader(
         )
       }
 
-      // Recessed slot track.
+      // Recessed milled metal slot track.
       drawRoundRect(
-        color = ControlWell,
-        topLeft = Offset(midX - 2.5.dp.toPx(), padY - 2.dp.toPx()),
-        size = Size(5.dp.toPx(), travelH + 4.dp.toPx()),
+        color = Color(0xFF040608),
+        topLeft = Offset(midX - 3.dp.toPx(), padY - 2.dp.toPx()),
+        size = Size(6.dp.toPx(), travelH + 4.dp.toPx()),
         cornerRadius = CornerRadius(3.dp.toPx()),
       )
-      drawLine(
-        color = Color(0xFF040507),
-        start = Offset(midX, padY),
-        end = Offset(midX, padY + travelH),
-        strokeWidth = 2.dp.toPx(),
+      drawRoundRect(
+        color = HairlineSubtle,
+        topLeft = Offset(midX - 3.dp.toPx(), padY - 2.dp.toPx()),
+        size = Size(6.dp.toPx(), travelH + 4.dp.toPx()),
+        cornerRadius = CornerRadius(3.dp.toPx()),
+        style = Stroke(width = 0.6.dp.toPx()),
       )
 
       // Active LED glow strip from bottom (or center) up to cap.
       val capY = padY + visualFrac * travelH
       if (!invert) {
         drawLine(
-          color = accentColor.copy(alpha = 0.6f),
+          color = accentColor.copy(alpha = 0.28f),
           start = Offset(midX, padY + travelH),
           end = Offset(midX, capY),
-          strokeWidth = 2.dp.toPx(),
+          strokeWidth = 4.2.dp.toPx(),
+          cap = StrokeCap.Round,
+        )
+        drawLine(
+          color = accentColor.copy(alpha = 0.9f),
+          start = Offset(midX, padY + travelH),
+          end = Offset(midX, capY),
+          strokeWidth = 1.6.dp.toPx(),
+          cap = StrokeCap.Round,
         )
       }
 
-      // Beveled metallic fader cap.
-      val capW = size.width.coerceAtMost(28.dp.toPx())
-      val capH = 14.dp.toPx()
+      // Beveled metallic fader cap with drop shadow and machined grip lines.
+      val capW = size.width.coerceAtMost(29.dp.toPx())
+      val capH = 15.dp.toPx()
       drawRoundRect(
-        color = Color(0xFF06070A),
-        topLeft = Offset(midX - capW / 2f, capY - capH / 2f + 1.5.dp.toPx()),
+        color = Color.Black.copy(alpha = 0.72f),
+        topLeft = Offset(midX - capW / 2f, capY - capH / 2f + 2.dp.toPx()),
         size = Size(capW, capH),
         cornerRadius = CornerRadius(3.dp.toPx()),
       )
       drawRoundRect(
         brush =
           Brush.verticalGradient(
-            colors = listOf(Color(0xFF424B5B), Color(0xFF202630), Color(0xFF333B48))
+            colors = listOf(Color(0xFF4F5A6B), Color(0xFF232A35), Color(0xFF141820), Color(0xFF394252))
           ),
         topLeft = Offset(midX - capW / 2f, capY - capH / 2f),
         size = Size(capW, capH),
         cornerRadius = CornerRadius(3.dp.toPx()),
       )
+      // Top & bottom subtle machined grip ridges on cap.
+      drawLine(
+        color = Color.White.copy(alpha = 0.14f),
+        start = Offset(midX - capW * 0.34f, capY - capH * 0.26f),
+        end = Offset(midX + capW * 0.34f, capY - capH * 0.26f),
+        strokeWidth = 0.8.dp.toPx(),
+      )
+      drawLine(
+        color = Color.White.copy(alpha = 0.14f),
+        start = Offset(midX - capW * 0.34f, capY + capH * 0.26f),
+        end = Offset(midX + capW * 0.34f, capY + capH * 0.26f),
+        strokeWidth = 0.8.dp.toPx(),
+      )
       drawRoundRect(
-        color = ChromeDark,
+        color = ChromeDark.copy(alpha = 0.9f),
         topLeft = Offset(midX - capW / 2f, capY - capH / 2f),
         size = Size(capW, capH),
         cornerRadius = CornerRadius(3.dp.toPx()),
-        style = Stroke(width = 0.8.dp.toPx()),
+        style = Stroke(width = 0.75.dp.toPx()),
       )
-      // Illuminated cap center marker.
+      // Glowing recessed center line on fader cap.
       drawLine(
-        color = accentColor,
-        start = Offset(midX - capW * 0.36f, capY),
-        end = Offset(midX + capW * 0.36f, capY),
-        strokeWidth = 2.dp.toPx(),
+        color = accentColor.copy(alpha = 0.38f),
+        start = Offset(midX - capW * 0.40f, capY),
+        end = Offset(midX + capW * 0.40f, capY),
+        strokeWidth = 3.8.dp.toPx(),
+        cap = StrokeCap.Round,
+      )
+      drawLine(
+        color = Color.White.copy(alpha = 0.92f),
+        start = Offset(midX - capW * 0.38f, capY),
+        end = Offset(midX + capW * 0.38f, capY),
+        strokeWidth = 1.6.dp.toPx(),
         cap = StrokeCap.Round,
       )
     }
@@ -403,32 +476,33 @@ fun HorizontalCrossfader(
         drawLine(col, Offset(x, midY + 6.dp.toPx()), Offset(x, midY + 6.dp.toPx() + len), 1.dp.toPx())
       }
 
-      // Track slot with cyan-to-amber guide.
+      // Track slot with cyan-to-amber glowing guide.
       drawRoundRect(
-        color = ControlWell,
+        color = Color(0xFF040608),
         topLeft = Offset(padX - 2.dp.toPx(), midY - 3.dp.toPx()),
         size = Size(travelW + 4.dp.toPx(), 6.dp.toPx()),
         cornerRadius = CornerRadius(3.dp.toPx()),
       )
       drawLine(
-        brush = Brush.horizontalGradient(listOf(leftAccent.copy(alpha = 0.65f), HairlineSubtle, rightAccent.copy(alpha = 0.65f))),
+        brush = Brush.horizontalGradient(listOf(leftAccent.copy(alpha = 0.85f), HairlineSubtle, rightAccent.copy(alpha = 0.85f))),
         start = Offset(padX, midY),
         end = Offset(padX + travelW, midY),
-        strokeWidth = 2.dp.toPx(),
+        strokeWidth = 2.2.dp.toPx(),
+        cap = StrokeCap.Round,
       )
 
-      // Cap.
+      // Machined crossfader cap with glow hairline.
       val capX = padX + norm * travelW
-      val capW = 14.dp.toPx()
+      val capW = 15.dp.toPx()
       val capH = (size.height - 2.dp.toPx()).coerceAtMost(26.dp.toPx())
       drawRoundRect(
-        color = Color(0xFF06070A),
-        topLeft = Offset(capX - capW / 2f, midY - capH / 2f + 1.5.dp.toPx()),
+        color = Color.Black.copy(alpha = 0.72f),
+        topLeft = Offset(capX - capW / 2f, midY - capH / 2f + 1.8.dp.toPx()),
         size = Size(capW, capH),
         cornerRadius = CornerRadius(3.dp.toPx()),
       )
       drawRoundRect(
-        brush = Brush.horizontalGradient(listOf(Color(0xFF424B5B), Color(0xFF1F2530), Color(0xFF333B48))),
+        brush = Brush.horizontalGradient(listOf(Color(0xFF4F5A6B), Color(0xFF1F2530), Color(0xFF141820), Color(0xFF3A4354))),
         topLeft = Offset(capX - capW / 2f, midY - capH / 2f),
         size = Size(capW, capH),
         cornerRadius = CornerRadius(3.dp.toPx()),
@@ -441,10 +515,17 @@ fun HorizontalCrossfader(
         style = Stroke(width = 0.8.dp.toPx()),
       )
       drawLine(
-        color = ChromeLight,
+        color = Color.White.copy(alpha = 0.32f),
         start = Offset(capX, midY - capH * 0.36f),
         end = Offset(capX, midY + capH * 0.36f),
-        strokeWidth = 2.dp.toPx(),
+        strokeWidth = 3.4.dp.toPx(),
+        cap = StrokeCap.Round,
+      )
+      drawLine(
+        color = Color.White,
+        start = Offset(capX, midY - capH * 0.36f),
+        end = Offset(capX, midY + capH * 0.36f),
+        strokeWidth = 1.6.dp.toPx(),
         cap = StrokeCap.Round,
       )
     }
@@ -472,16 +553,23 @@ fun VerticalLedVuMeter(
     val segH = ((size.height - gapY * (segments - 1)) / segments).coerceAtLeast(1f)
     val colW = ((size.width - gapX) / 2f).coerceAtLeast(1f)
 
-    // Recessed bezel channel.
+    // Recessed bezel channel with fine metallic frame.
     drawRoundRect(
-      color = Color(0xFF07090D),
-      topLeft = Offset(-1.dp.toPx(), -1.dp.toPx()),
-      size = Size(size.width + 2.dp.toPx(), size.height + 2.dp.toPx()),
-      cornerRadius = CornerRadius(2.dp.toPx()),
+      color = Color(0xFF05070A),
+      topLeft = Offset(-1.5.dp.toPx(), -1.5.dp.toPx()),
+      size = Size(size.width + 3.dp.toPx(), size.height + 3.dp.toPx()),
+      cornerRadius = CornerRadius(2.5.dp.toPx()),
+    )
+    drawRoundRect(
+      color = HairlineBorder.copy(alpha = 0.7f),
+      topLeft = Offset(-1.5.dp.toPx(), -1.5.dp.toPx()),
+      size = Size(size.width + 3.dp.toPx(), size.height + 3.dp.toPx()),
+      cornerRadius = CornerRadius(2.5.dp.toPx()),
+      style = Stroke(width = 0.7.dp.toPx()),
     )
 
     fun drawCol(rms: Float, peakHold: Float, x: Float) {
-      val clampedRms = (rms * 1.35f).coerceIn(0f, 1.15f)
+      val clampedRms = (rms * 1.42f).coerceIn(0f, 1.15f)
       val clampedHold = peakHold.coerceIn(0f, 1.15f)
       val holdIndex =
         if (clampedHold > 0.04f) {
@@ -491,23 +579,30 @@ fun VerticalLedVuMeter(
         }
       for (i in 0 until segments) {
         val threshold = (i + 1).toFloat() / segments.toFloat()
-        val isBodyLit = clampedRms >= threshold * 0.88f
+        val isBodyLit = clampedRms >= threshold * 0.86f
         val isPeakCap = i == holdIndex
         val base =
           when {
-            threshold > 0.85f -> MeterClipRed
-            threshold > 0.62f -> MeterYellow
+            threshold > 0.86f -> MeterClipRed
+            threshold > 0.60f -> MeterYellow
             else -> MeterGreen
           }
-        val color =
-          when {
-            isPeakCap -> base
-            isBodyLit -> base.copy(alpha = 0.92f)
-            else -> Color(0xFF1A202A)
-          }
         val y = size.height - (i + 1) * segH - i * gapY
+        if (isBodyLit || isPeakCap) {
+          // Soft LED glow bloom behind active bar.
+          drawRoundRect(
+            color = base.copy(alpha = 0.28f),
+            topLeft = Offset(x - 0.8.dp.toPx(), y - 0.4.dp.toPx()),
+            size = Size(colW + 1.6.dp.toPx(), segH + 0.8.dp.toPx()),
+            cornerRadius = CornerRadius(1.4.dp.toPx()),
+          )
+        }
         drawRoundRect(
-          color = color,
+          color = when {
+            isPeakCap -> Color.White.copy(alpha = 0.9f)
+            isBodyLit -> base
+            else -> Color(0xFF161C26)
+          },
           topLeft = Offset(x, y),
           size = Size(colW, segH),
           cornerRadius = CornerRadius(1.dp.toPx()),

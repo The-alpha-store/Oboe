@@ -101,13 +101,18 @@ fun TopConsoleBar(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      // Procedural mini vinyl logo mark.
-      Canvas(modifier = Modifier.size(28.dp)) {
+      // Glowing procedural mini vinyl logo mark matching reference.
+      Canvas(modifier = Modifier.size(30.dp)) {
         val c = Offset(size.width / 2f, size.height / 2f)
         val r = size.minDimension / 2f
-        drawCircle(color = DeckACyan.copy(alpha = 0.2f), radius = r, center = c)
-        drawCircle(color = DeckACyan, radius = r - 1.dp.toPx(), center = c, style = Stroke(width = 1.6.dp.toPx()))
-        drawCircle(color = Color(0xFF0E1218), radius = r * 0.72f, center = c)
+        drawCircle(
+          brush = Brush.radialGradient(listOf(DeckACyan.copy(alpha = 0.40f), Color.Transparent), c, r * 1.1f),
+          radius = r,
+          center = c,
+        )
+        drawCircle(color = Color(0xFF0A0D12), radius = r * 0.88f, center = c)
+        drawCircle(color = DeckACyan, radius = r * 0.84f, center = c, style = Stroke(width = 1.6.dp.toPx()))
+        drawCircle(color = DeckACyan.copy(alpha = 0.35f), radius = r * 0.62f, center = c, style = Stroke(width = 0.8.dp.toPx()))
         drawCircle(color = DeckACyan, radius = r * 0.28f, center = c)
         drawCircle(color = ConsoleBackground, radius = r * 0.1f, center = c)
       }
@@ -164,10 +169,16 @@ fun TopConsoleBar(
     ) {
       Column(
         modifier = Modifier.fillMaxHeight(),
-        verticalArrangement = Arrangement.SpaceEvenly,
+        verticalArrangement = Arrangement.SpaceBetween,
       ) {
-        MiniEdgeTag(text = "SYNC", color = DeckACyan, active = uiState.deckA.isSynced, onClick = onSyncA)
-        MiniEdgeTag(text = "SYNC", color = DeckBAmber, active = uiState.deckB.isSynced, onClick = onSyncB)
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+          MiniEdgeTag(text = "SYNC", color = DeckACyan, active = uiState.deckA.isSynced, onClick = onSyncA)
+          MiniEdgeTag(text = "CUE", color = TextSecondary, active = false, onClick = onCueA)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+          MiniEdgeTag(text = "SYNC", color = DeckBAmber, active = uiState.deckB.isSynced, onClick = onSyncB)
+          MiniEdgeTag(text = "CUE", color = TextSecondary, active = false, onClick = onCueB)
+        }
       }
 
       DualWaveformBar(
@@ -179,22 +190,38 @@ fun TopConsoleBar(
       )
 
       Column(
-        modifier = Modifier.fillMaxHeight(),
-        verticalArrangement = Arrangement.SpaceEvenly,
+        modifier = Modifier.fillMaxHeight().width(42.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.End,
       ) {
-        Text(
-          text = "${formatTimecode(uiState.deckA.positionSeconds)} / ${formatTimecode(uiState.deckA.durationSeconds)}",
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp, lineHeight = 9.sp),
-          color = DeckACyan,
-          maxLines = 1,
-        )
-        Text(
-          text = "${formatTimecode(uiState.deckB.positionSeconds)} / ${formatTimecode(uiState.deckB.durationSeconds)}",
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp, lineHeight = 9.sp),
-          color = DeckBAmber,
-          maxLines = 1,
-        )
+        Column(horizontalAlignment = Alignment.End) {
+          Text(
+            text = formatTimecode(uiState.deckA.positionSeconds),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 9.sp),
+            color = TextPrimary,
+            maxLines = 1,
+          )
+          Text(
+            text = formatTimecode(uiState.deckA.durationSeconds),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp, lineHeight = 7.5.sp),
+            color = TextMuted,
+            maxLines = 1,
+          )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+          Text(
+            text = formatTimecode(uiState.deckB.positionSeconds),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 9.sp),
+            color = TextPrimary,
+            maxLines = 1,
+          )
+          Text(
+            text = formatTimecode(uiState.deckB.durationSeconds),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp, lineHeight = 7.5.sp),
+            color = TextMuted,
+            maxLines = 1,
+          )
+        }
       }
     }
 
@@ -322,16 +349,17 @@ private fun RecButton(
 private fun MiniEdgeTag(text: String, color: Color, active: Boolean = false, onClick: () -> Unit) {
   Box(
     modifier =
-      Modifier.clip(RoundedCornerShape(3.dp))
-        .background(if (active) color else ControlWell)
-        .border(0.7.dp, if (active) color else color.copy(alpha = 0.55f), RoundedCornerShape(3.dp))
+      Modifier.width(26.dp)
+        .clip(RoundedCornerShape(2.5.dp))
+        .background(if (active) color else Color(0xFF0A0D12))
+        .border(0.6.dp, if (active) color else color.copy(alpha = 0.45f), RoundedCornerShape(2.5.dp))
         .clickable(onClick = onClick)
-        .padding(horizontal = 4.dp, vertical = 2.dp),
+        .padding(horizontal = 2.dp, vertical = 1.dp),
     contentAlignment = Alignment.Center,
   ) {
     Text(
       text = text,
-      style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, lineHeight = 7.5.sp),
+      style = MaterialTheme.typography.labelSmall.copy(fontSize = 5.8.sp, lineHeight = 6.5.sp),
       color = if (active) ConsoleBackground else color,
       maxLines = 1,
     )
