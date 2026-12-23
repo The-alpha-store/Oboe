@@ -18,6 +18,9 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -68,10 +71,16 @@ object AudioDecoder {
     engine: NativeAudioEngine,
     deckIndex: Int,
     runAnalysis: Boolean,
-  ): Result<DecodedTrackMeta> =
+    onPlayable: (name: String, sampleRate: Int, durationSeconds: Float) -> Unit = { _, _, _ -> },
+  ): Result<DecodedTrackMeta> = deckLocks[deckIndex].withLock {
     withContext(Dispatchers.IO) {
       runCatching {
         val displayName = resolveDisplayName(context, uri)
+        TrackCache.find(context.cacheDir, uri.toString())?.let { cached ->
+          return@runCatching loadCached(cached, uri.toString(), displayName, engine, deckIndex, runAnalysis, onPlayable)
+        }
+        val writer = TrackCache.Writer(context.cacheDir, uri.toString())
+        var scratch = FloatArray(0)
         var extractor: MediaExtractor? = null
         var codec: MediaCodec? = null
         var afd: AssetFileDescriptor? = null
@@ -109,22 +118,6 @@ object AudioDecoder {
             } else {
               0L
             }
-          val estFrames =
-            if (durationUs > 0L) {
-              min(MAX_OUTPUT_FRAMES, (durationUs * sampleRate) / 1_000_000L)
-            } else {
-              0L
-            }
-
-          stagingActive = engine.beginTrackLoad(deckIndex, sampleRate, estFrames)
-          if (!stagingActive) {
-            // Retry without upfront reserve if device RAM is fragmented.
-            stagingActive = engine.beginTrackLoad(deckIndex, sampleRate, 0L)
-          }
-          if (!stagingActive) {
-            throw IllegalStateException("Not enough free memory to load this track.")
-          }
-
           codec = MediaCodec.createDecoderByType(mime)
           codec.configure(inputFormat, null, null, 0)
           codec.start()
@@ -138,11 +131,14 @@ object AudioDecoder {
           var inputDone = false
           var outputDone = false
           var truncated = false
+          var published = false
 
           while (!outputDone) {
-            if (!inputDone) {
-              val inIndex = codec.dequeueInputBuffer(DECODE_TIMEOUT_US)
-              if (inIndex >= 0) {
+            ensureActive()
+            // Keep every free input buffer filled without blocking.
+            while (!inputDone) {
+              val inIndex = codec.dequeueInputBuffer(0L)
+              if (inIndex < 0) break
                 val inputBuffer = codec.getInputBuffer(inIndex)
                 if (inputBuffer != null) {
                   val sampleSize = extractor.readSampleData(inputBuffer, 0)
@@ -161,7 +157,6 @@ object AudioDecoder {
                     extractor.advance()
                   }
                 }
-              }
             }
 
             val outIndex = codec.dequeueOutputBuffer(bufferInfo, DECODE_TIMEOUT_US)
@@ -190,7 +185,9 @@ object AudioDecoder {
                       sizeBytes = bufferInfo.size,
                       channels = max(1, channelCount),
                       pcmEncoding = pcmEncoding,
+                      reuse = scratch,
                     )
+                  scratch = stereoChunk
 
                   if (stereoChunk.isNotEmpty()) {
                     val chunkFrames = stereoChunk.size / 2L
@@ -203,6 +200,11 @@ object AudioDecoder {
                       }
                     val allowedFloats = (allowedFrames * 2L).toInt()
                     if (allowedFloats > 0) {
+                      if (!stagingActive) {
+                        stagingActive = engine.beginTrackLoad(deckIndex, sampleRate, estimate(durationUs, sampleRate)) ||
+                          engine.beginTrackLoad(deckIndex, sampleRate, 0L)
+                        check(stagingActive) { "Not enough free memory to load this track." }
+                      }
                       val appended = engine.appendTrackChunk(deckIndex, stereoChunk, allowedFloats)
                       if (!appended) {
                         truncated = true
@@ -220,7 +222,15 @@ object AudioDecoder {
                           }
                           i += 2
                         }
+                        writer.add(stereoChunk, allowedFloats, sampleRate)
                         totalFrames += allowedFrames
+                        // Playable after 3 s of audio; the rest keeps decoding.
+                        if (!published && durationUs > 0L && totalFrames >= sampleRate * 3L &&
+                          engine.publishTrackLoad(deckIndex)
+                        ) {
+                          published = true
+                          onPlayable(displayName, sampleRate, durationUs / 1_000_000f)
+                        }
                       }
                     }
                   }
@@ -258,6 +268,8 @@ object AudioDecoder {
           val waveform = resampleWaveformBins(peakBins, WAVEFORM_BARS)
           val durationSec = loadedFrames.toFloat() / max(8000, sampleRate).toFloat()
 
+          writer.commit()
+
           DecodedTrackMeta(
             displayName = displayName,
             frameCount = loadedFrames,
@@ -268,6 +280,7 @@ object AudioDecoder {
             analysis = analysisResult,
           )
         } catch (t: Throwable) {
+          writer.abort()
           if (stagingActive) {
             engine.cancelTrackLoad(deckIndex)
           }
@@ -281,6 +294,10 @@ object AudioDecoder {
         }
       }
     }
+
+  }
+
+  private val deckLocks = arrayOf(Mutex(), Mutex())
 
   suspend fun decode(context: Context, uri: Uri): Result<DecodedTrack> =
     withContext(Dispatchers.IO) {
@@ -646,17 +663,81 @@ object AudioDecoder {
     return null
   }
 
+  private fun loadCached(
+    file: File,
+    key: String,
+    name: String,
+    engine: NativeAudioEngine,
+    deckIndex: Int,
+    runAnalysis: Boolean,
+    onPlayable: (String, Int, Float) -> Unit,
+  ): DecodedTrackMeta {
+    var rate = 44_100
+    var total = 0L
+    var done = 0L
+    var published = false
+    val bins = ArrayList<Float>(16384)
+    var peak = 0f
+    var count = 0
+    try {
+      TrackCache.read(
+        file,
+        onStart = { r, f ->
+          rate = r
+          total = f
+          check(engine.beginTrackLoad(deckIndex, r, f)) { "Not enough free memory to load this track." }
+        },
+      ) { chunk, floats ->
+        engine.appendTrackChunk(deckIndex, chunk, floats)
+        for (i in 0 until floats step 2) {
+          peak = max(peak, abs(chunk[i]))
+          if (++count >= rate / 50) {
+            bins.add(peak.coerceIn(0.05f, 1f))
+            peak = 0f
+            count = 0
+          }
+        }
+        done += floats / 2
+        if (!published && done >= rate * 3L && engine.publishTrackLoad(deckIndex)) {
+          published = true
+          onPlayable(name, rate, total.toFloat() / rate)
+        }
+      }
+      TrackCache.waves[key] = bins.toFloatArray()
+      val analysis = if (runAnalysis) engine.analyzeStagingTrack(deckIndex) else null
+      val frames = engine.finishTrackLoad(deckIndex)
+      check(frames > 0L) { "Audio engine rejected cached buffer." }
+      return DecodedTrackMeta(
+        displayName = name,
+        frameCount = frames,
+        sampleRate = rate,
+        durationSeconds = frames.toFloat() / rate,
+        waveformPeaks = resampleWaveformBins(bins, WAVEFORM_BARS),
+        truncated = false,
+        analysis = analysis,
+      )
+    } catch (t: Throwable) {
+      engine.cancelTrackLoad(deckIndex)
+      file.delete()
+      throw t
+    }
+  }
+
+  private fun estimate(durationUs: Long, sampleRate: Int): Long =
+    if (durationUs > 0L) min(MAX_OUTPUT_FRAMES, durationUs * sampleRate / 1_000_000L) else 0L
+
   private fun convertToStereoFloat(
     outputBuffer: java.nio.ByteBuffer,
     sizeBytes: Int,
     channels: Int,
     pcmEncoding: Int,
+    reuse: FloatArray? = null,
   ): FloatArray {
     return when (pcmEncoding) {
       AudioFormat.ENCODING_PCM_FLOAT -> {
         val sampleCount = sizeBytes / 4
         val frameCount = sampleCount / channels
-        val out = FloatArray(frameCount * 2)
+        val out = reuse?.takeIf { it.size == frameCount * 2 } ?: FloatArray(frameCount * 2)
         val fb = outputBuffer.asFloatBuffer()
         for (f in 0 until frameCount) {
           val base = f * channels
@@ -670,7 +751,7 @@ object AudioDecoder {
 
       AudioFormat.ENCODING_PCM_8BIT -> {
         val frameCount = sizeBytes / channels
-        val out = FloatArray(frameCount * 2)
+        val out = reuse?.takeIf { it.size == frameCount * 2 } ?: FloatArray(frameCount * 2)
         for (f in 0 until frameCount) {
           val base = f * channels
           val left = ((outputBuffer.get(outputBuffer.position() + base).toInt() and 0xFF) - 128) / 128.0f
@@ -690,7 +771,7 @@ object AudioDecoder {
         // Default: ENCODING_PCM_16BIT
         val sampleCount = sizeBytes / 2
         val frameCount = sampleCount / channels
-        val out = FloatArray(frameCount * 2)
+        val out = reuse?.takeIf { it.size == frameCount * 2 } ?: FloatArray(frameCount * 2)
         val sb = outputBuffer.asShortBuffer()
         val invScale = 1.0f / 32768.0f
         for (f in 0 until frameCount) {

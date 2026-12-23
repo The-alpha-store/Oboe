@@ -177,6 +177,8 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
         },
       )
 
+      PerformPanel(uiState, viewModel)
+
       // Main Stage: Full-bleed OpenGL ES 3.0 3D Stage (when 3D toggled ON) OR Classic 2D Hardware Console
       if (uiState.is3DEnabled) {
         val stage3DState = remember(uiState) { buildStage3DState(uiState) }

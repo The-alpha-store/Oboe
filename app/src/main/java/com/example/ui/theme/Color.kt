@@ -3,16 +3,16 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Matte obsidian studio hardware palette matching DeckLab reference design.
-val ConsoleBackground = Color(0xFF0B0D12)
-val DeckSurface = Color(0xFF13171F)
-val DeckSurfaceRaised = Color(0xFF1B202B)
+val ConsoleBackground = Color(0xFF05060B)
+val DeckSurface = Color(0xFF0D1120)
+val DeckSurfaceRaised = Color(0xFF151B30)
 val ControlWell = Color(0xFF0D1016)
-val HairlineBorder = Color(0xFF28303D)
+val HairlineBorder = Color(0xFF33416B)
 val HairlineSubtle = Color(0xFF1E242F)
 
-val DeckACyan = Color(0xFF00E5FF)
+val DeckACyan = Color(0xFF00F0FF)
 val DeckACyanContainer = Color(0xFF082A33)
-val DeckBAmber = Color(0xFFFF9100)
+val DeckBAmber = Color(0xFFFF8A00)
 val DeckBAmberContainer = Color(0xFF332008)
 
 val CueCyan = Color(0xFF00E5FF)

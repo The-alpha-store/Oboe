@@ -17,7 +17,7 @@ namespace decklab {
  */
 class SamplePlayer {
 public:
-    static constexpr int32_t kPadCount = 8;
+    static constexpr int32_t kPadCount = 24;
     static constexpr int32_t kMaxVoices = 8;
 
     SamplePlayer();

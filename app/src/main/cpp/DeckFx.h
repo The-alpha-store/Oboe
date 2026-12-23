@@ -29,6 +29,7 @@ public:
     void setEchoActive(bool active) noexcept { echoActive_.store(active, std::memory_order_relaxed); }
     void setReverbActive(bool active) noexcept { reverbActive_.store(active, std::memory_order_relaxed); }
     void setFlangerActive(bool active) noexcept { flangerActive_.store(active, std::memory_order_relaxed); }
+    void setExtra(int32_t kind, bool on) noexcept { (kind == 0 ? crush_ : gate_).store(on, std::memory_order_relaxed); }
     void setWetDry(float wetDry) noexcept;
     void setParam(float param) noexcept;
     void setBeatDivision(int32_t divIndex) noexcept; // 0=1/4, 1=1/2, 2=3/4, 3=1 beat
@@ -93,6 +94,11 @@ private:
     std::atomic<float> param_{0.50f};
     std::atomic<int32_t> beatDivIndex_{1}; // default 1/2 beat
     std::atomic<float> bpm_{124.0f};
+
+    std::atomic<bool> crush_{false};
+    std::atomic<bool> gate_{false};
+    int32_t crushCount_ = 0;
+    float heldL_ = 0.0f, heldR_ = 0.0f, gatePhase_ = 0.0f, gateGain_ = 1.0f;
 
     // Smoothed audio-thread state.
     float smoothedWet_ = 0.45f;

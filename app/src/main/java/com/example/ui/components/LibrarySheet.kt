@@ -3,6 +3,8 @@ package com.example.ui.components
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -628,25 +631,7 @@ fun LibraryOverlayDrawer(
         }
 
         else -> {
-          LazyColumn(
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            items(items = state.filteredTracks, key = { it.uri }) { track ->
-              val keyMatch = CamelotMatcher.matchKeys(state.referenceKey, track.musicalKey)
-              val isFullHarmonicMatch =
-                keyMatch.isCompatible &&
-                  CamelotMatcher.isBpmCompatible(state.referenceBpm, track.bpm)
-              LibraryTrackRow(
-                track = track,
-                keyMatch = keyMatch,
-                isHarmonicMatch = isFullHarmonicMatch,
-                onLoadToA = { onLoadToA(track) },
-                onLoadToB = { onLoadToB(track) },
-              )
-            }
-          }
+          SmartTrackList(state, onLoadToA, onLoadToB, Modifier.fillMaxWidth().weight(1f))
         }
       }
       } // end LIBRARY tab
@@ -658,6 +643,9 @@ fun LibraryOverlayDrawer(
 @Composable
 private fun LibraryTrackRow(
   track: TrackEntity,
+  onMore: () -> Unit,
+  isFavorite: Boolean,
+  onToggleFavorite: () -> Unit,
   keyMatch: CamelotMatchType,
   isHarmonicMatch: Boolean,
   onLoadToA: () -> Unit,
@@ -677,6 +665,8 @@ private fun LibraryTrackRow(
       modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      TrackArt(track.uri)
+      Spacer(modifier = Modifier.width(10.dp))
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text = track.title,
@@ -753,6 +743,14 @@ private fun LibraryTrackRow(
       }
 
       Spacer(modifier = Modifier.width(8.dp))
+
+      androidx.compose.material3.TextButton(onClick = onToggleFavorite, modifier = Modifier.size(48.dp)) {
+        Text(if (isFavorite) "★" else "☆", color = if (isFavorite) DeckBAmber else TextMuted)
+      }
+
+      androidx.compose.material3.TextButton(onClick = onMore, modifier = Modifier.size(48.dp)) {
+        Text("＋", color = DeckACyan)
+      }
 
       // One-tap Load to A / B buttons (48.dp touch targets)
       Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -973,5 +971,168 @@ private fun SplitDeckTrackColumn(
         }
       }
     }
+  }
+}
+
+private val artCache = android.util.LruCache<String, android.graphics.Bitmap>(80)
+
+@Composable
+private fun TrackArt(uri: String) {
+  val ctx = androidx.compose.ui.platform.LocalContext.current
+  val art = remember(uri) { androidx.compose.runtime.mutableStateOf(artCache.get(uri)) }
+  androidx.compose.runtime.LaunchedEffect(uri) {
+    if (art.value == null && android.os.Build.VERSION.SDK_INT >= 29) {
+      art.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+          ctx.contentResolver.loadThumbnail(android.net.Uri.parse(uri), android.util.Size(128, 128), null)
+        }.getOrNull()?.also { artCache.put(uri, it) }
+      }
+    }
+  }
+  Box(
+    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(DeckSurface),
+    contentAlignment = Alignment.Center,
+  ) {
+    val bmp = art.value
+    if (bmp != null) {
+      androidx.compose.foundation.Image(bmp.asImageBitmap(), null, Modifier.size(48.dp))
+    } else {
+      Text("♪", color = TextMuted)
+    }
+  }
+}
+
+@Composable
+private fun SmartTrackList(
+  state: LibraryUiState,
+  onLoadToA: (TrackEntity) -> Unit,
+  onLoadToB: (TrackEntity) -> Unit,
+  modifier: Modifier,
+) {
+  val ctx = androidx.compose.ui.platform.LocalContext.current
+  val prefs = remember { ctx.getSharedPreferences("library", android.content.Context.MODE_PRIVATE) }
+  val version = remember { androidx.compose.runtime.mutableStateOf(0) }
+  fun list(key: String): List<String> {
+    version.value
+    return prefs.getString(key, "").orEmpty().split('\n').filter { it.isNotEmpty() }
+  }
+  fun save(key: String, value: List<String>) {
+    prefs.edit().putString(key, value.joinToString("\n")).apply()
+    version.value++
+  }
+  val chip = remember { androidx.compose.runtime.mutableStateOf("ALL") }
+  val adding = remember { androidx.compose.runtime.mutableStateOf<TrackEntity?>(null) }
+  val newName = remember { androidx.compose.runtime.mutableStateOf("") }
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+  val favs = list("fav")
+  val playlists = list("playlists")
+  val byUri = state.filteredTracks.associateBy { it.uri }
+  val shown = when (val c = chip.value) {
+    "ALL" -> state.filteredTracks
+    "★ FAVS" -> state.filteredTracks.filter { it.uri in favs }
+    "RECENT" -> list("recent").mapNotNull { byUri[it] }
+    "NEXT UP" -> list("queue").mapNotNull { byUri[it] }
+    "SUGGESTED" -> state.filteredTracks.filter {
+      CamelotMatcher.matchKeys(state.referenceKey, it.musicalKey).isCompatible &&
+        CamelotMatcher.isBpmCompatible(state.referenceBpm, it.bpm)
+    }
+    else -> list("pl:$c").mapNotNull { byUri[it] }
+  }
+
+  fun load(track: TrackEntity, target: (TrackEntity) -> Unit) {
+    save("recent", (listOf(track.uri) + (list("recent") - track.uri)).take(50))
+    save("queue", list("queue") - track.uri)
+    target(track)
+  }
+
+  Column(modifier) {
+    Row(
+      Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      (listOf("ALL", "★ FAVS", "RECENT", "NEXT UP", "SUGGESTED") + playlists).forEach { name ->
+        androidx.compose.material3.FilterChip(
+          selected = chip.value == name,
+          onClick = { chip.value = name },
+          label = { Text(name) },
+        )
+      }
+    }
+    Row(Modifier.fillMaxWidth().weight(1f)) {
+      LazyColumn(
+        state = listState,
+        modifier = Modifier.weight(1f).fillMaxHeight(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        items(items = shown, key = { it.uri }) { track ->
+          val keyMatch = CamelotMatcher.matchKeys(state.referenceKey, track.musicalKey)
+          LibraryTrackRow(
+            track = track,
+            onMore = { adding.value = track },
+            isFavorite = track.uri in favs,
+            onToggleFavorite = { save("fav", if (track.uri in favs) favs - track.uri else favs + track.uri) },
+            keyMatch = keyMatch,
+            isHarmonicMatch = keyMatch.isCompatible && CamelotMatcher.isBpmCompatible(state.referenceBpm, track.bpm),
+            onLoadToA = { load(track, onLoadToA) },
+            onLoadToB = { load(track, onLoadToB) },
+          )
+        }
+      }
+      // Fast-scroll letters (the list is title-ordered in ALL and FAVS).
+      if (chip.value == "ALL" || chip.value == "★ FAVS") {
+        val letters = shown.map { it.title.firstOrNull()?.uppercaseChar() ?: '#' }
+        Column(Modifier.width(28.dp).fillMaxHeight()) {
+          letters.distinct().take(30).forEach { ch ->
+            Box(
+              Modifier.fillMaxWidth().weight(1f).clickable {
+                scope.launch { listState.scrollToItem(letters.indexOf(ch)) }
+              },
+              contentAlignment = Alignment.Center,
+            ) { Text(ch.toString(), style = MaterialTheme.typography.labelSmall, color = DeckACyan) }
+          }
+        }
+      }
+    }
+  }
+
+  adding.value?.let { track ->
+    androidx.compose.material3.AlertDialog(
+      onDismissRequest = { adding.value = null },
+      title = { Text("Add to") },
+      text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+          androidx.compose.material3.TextButton(onClick = {
+            save("queue", list("queue") - track.uri + track.uri)
+            adding.value = null
+          }) { Text("Next up") }
+          playlists.forEach { name ->
+            androidx.compose.material3.TextButton(onClick = {
+              save("pl:$name", list("pl:$name") - track.uri + track.uri)
+              adding.value = null
+            }) { Text(name) }
+          }
+          androidx.compose.material3.OutlinedTextField(
+            value = newName.value,
+            onValueChange = { newName.value = it.replace("\n", "") },
+            label = { Text("New playlist") },
+            singleLine = true,
+          )
+        }
+      },
+      confirmButton = {
+        androidx.compose.material3.TextButton(onClick = {
+          val name = newName.value.trim()
+          if (name.isNotEmpty()) {
+            save("playlists", list("playlists") - name + name)
+            save("pl:$name", list("pl:$name") - track.uri + track.uri)
+            newName.value = ""
+          }
+          adding.value = null
+        }) { Text("OK") }
+      },
+    )
   }
 }

@@ -42,6 +42,7 @@ public:
     void clearLoop() noexcept;
 
     // Real-time FX chain & Tape Stop (lock-free atomics).
+    void setFxExtra(int32_t kind, bool on) noexcept { fx_.setExtra(kind, on); }
     void setFxEcho(bool active) noexcept { fx_.setEchoActive(active); }
     void setFxReverb(bool active) noexcept { fx_.setReverbActive(active); }
     void setFxFlanger(bool active) noexcept { fx_.setFlangerActive(active); }

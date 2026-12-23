@@ -68,7 +68,8 @@ void DeckFx::setBpm(float bpm) noexcept {
 }
 
 bool DeckFx::hasActiveOrTail() const noexcept {
-    return echoActive_.load(std::memory_order_relaxed) ||
+    return crush_.load(std::memory_order_relaxed) || gate_.load(std::memory_order_relaxed) ||
+           echoActive_.load(std::memory_order_relaxed) ||
            reverbActive_.load(std::memory_order_relaxed) ||
            flangerActive_.load(std::memory_order_relaxed) ||
            echoTailEnergy_ > 1e-4f ||
@@ -81,7 +82,9 @@ void DeckFx::processStereo(float& left, float& right, float sampleRate) noexcept
     const bool revOn = reverbActive_.load(std::memory_order_relaxed);
     const bool flgOn = flangerActive_.load(std::memory_order_relaxed);
 
-    if (!echoOn && !revOn && !flgOn &&
+    const bool crushOn = crush_.load(std::memory_order_relaxed);
+    const bool gateOn = gate_.load(std::memory_order_relaxed);
+    if (!crushOn && !gateOn && !echoOn && !revOn && !flgOn &&
         echoTailEnergy_ <= 1e-4f && reverbTailEnergy_ <= 1e-4f && flangeWetEnv_ <= 1e-3f) {
         return;
     }
@@ -195,8 +198,21 @@ void DeckFx::processStereo(float& left, float& right, float sampleRate) noexcept
         dryR = dryR * (1.0f - revMix * 0.35f) + accR * revMix;
     }
 
-    left = dryL;
-    right = dryR;
+    if (crushOn) {
+        if (crushCount_++ % 6 == 0) {
+            heldL_ = std::floor(dryL * 32.0f) / 32.0f;
+            heldR_ = std::floor(dryR * 32.0f) / 32.0f;
+        }
+        dryL = heldL_;
+        dryR = heldR_;
+    }
+    if (gateOn) {
+        gatePhase_ += bpm / 60.0f * 2.0f / sampleRate;
+        if (gatePhase_ >= 1.0f) gatePhase_ -= 1.0f;
+    }
+    gateGain_ += (((gateOn && gatePhase_ > 0.5f) ? 0.0f : 1.0f) - gateGain_) * 0.01f;
+    left = dryL * gateGain_;
+    right = dryR * gateGain_;
 }
 
 } // namespace decklab

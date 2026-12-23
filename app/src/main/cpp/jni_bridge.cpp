@@ -115,6 +115,20 @@ Java_com_example_audio_NativeAudioEngine_nativeAnalyzeStagingTrack(
     }
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_example_audio_NativeAudioEngine_nativePublishTrackLoad(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint deckIndex) {
+    auto* engine = fromHandle(handle);
+    return (engine && engine->publishTrackLoad(deckIndex)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeSetFxExtra(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint deckIndex, jint kind, jboolean on) {
+    auto* engine = fromHandle(handle);
+    if (engine) engine->setFxExtra(deckIndex, kind, on == JNI_TRUE);
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_example_audio_NativeAudioEngine_nativeFinishTrackLoad(
     JNIEnv* /*env*/,

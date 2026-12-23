@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -130,7 +132,13 @@ fun SamplerPadOverlay(
       }
 
       // 8-pad grid (2 rows x 4 pads)
-      val rows = pads.chunked(4)
+      var bank by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(0) }
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("BANK A", "BANK B", "BANK C").forEachIndexed { i, n ->
+          androidx.compose.material3.FilterChip(selected = bank == i, onClick = { bank = i }, label = { Text(n) })
+        }
+      }
+      val rows = pads.drop(bank * 8).take(8).chunked(4)
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         rows.forEach { rowPads ->
           Row(
@@ -177,7 +185,7 @@ fun SamplerPadOverlay(
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
                   Text(
-                    text = "PAD ${pad.padIndex + 1}",
+                    text = "PAD ${pad.padIndex % 8 + 1}",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp),
                     color = TextMuted,
                   )

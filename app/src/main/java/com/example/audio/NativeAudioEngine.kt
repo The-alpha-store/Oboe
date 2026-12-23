@@ -132,6 +132,11 @@ class NativeAudioEngine {
     )
   }
 
+  private external fun nativePublishTrackLoad(handle: Long, deckIndex: Int): Boolean
+
+  fun publishTrackLoad(deckIndex: Int): Boolean =
+    nativeHandle != 0L && nativePublishTrackLoad(nativeHandle, deckIndex)
+
   fun finishTrackLoad(deckIndex: Int): Long {
     if (nativeHandle == 0L) return 0L
     return nativeFinishTrackLoad(nativeHandle, deckIndex)
@@ -225,6 +230,12 @@ class NativeAudioEngine {
   }
 
   // ---- Phase 4B: Real-Time FX Chain ----
+
+  private external fun nativeSetFxExtra(handle: Long, deckIndex: Int, kind: Int, on: Boolean)
+
+  fun setFxExtra(deckIndex: Int, kind: Int, on: Boolean) {
+    if (nativeHandle != 0L) nativeSetFxExtra(nativeHandle, deckIndex, kind, on)
+  }
 
   fun setFxEcho(deckIndex: Int, active: Boolean) {
     if (nativeHandle != 0L) nativeSetFxEcho(nativeHandle, deckIndex, active)

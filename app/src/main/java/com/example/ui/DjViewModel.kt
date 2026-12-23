@@ -301,7 +301,7 @@ data class SamplerPadUiState(
   val colorHex: String,
 )
 
-private fun defaultSamplerPads(): List<SamplerPadUiState> = listOf(
+private fun defaultSamplerPads(): List<SamplerPadUiState> = extraBanks(listOf(
   SamplerPadUiState(0, "SUB DROP", isLoaded = true, isCustom = false, colorHex = "#00E5FF"),
   SamplerPadUiState(1, "RISER", isLoaded = true, isCustom = false, colorHex = "#38B6FF"),
   SamplerPadUiState(2, "KICK", isLoaded = true, isCustom = false, colorHex = "#FF9100"),
@@ -310,7 +310,10 @@ private fun defaultSamplerPads(): List<SamplerPadUiState> = listOf(
   SamplerPadUiState(5, "PAD 6", isLoaded = false, isCustom = false, colorHex = "#B04BFF"),
   SamplerPadUiState(6, "PAD 7", isLoaded = false, isCustom = false, colorHex = "#FFD166"),
   SamplerPadUiState(7, "PAD 8", isLoaded = false, isCustom = false, colorHex = "#5E6B80"),
-)
+))
+
+private fun extraBanks(first: List<SamplerPadUiState>) =
+  first + (8 until 24).map { SamplerPadUiState(it, "PAD ${it % 8 + 1}", isLoaded = false, isCustom = false, colorHex = first[it % 8].colorHex) }
 
 class DjViewModel(application: Application) : AndroidViewModel(application) {
   private val appContext: Context = application.applicationContext
@@ -949,6 +952,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         val shouldAnalyze = existingRecord.lastAnalyzedAt == null && engine?.isNativeAvailable == true
 
         if (engine != null && engine.isNativeAvailable) {
+          var early = false
           val result =
             AudioDecoder.decodeToNative(
               context = ctx,
@@ -956,6 +960,22 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
               engine = engine,
               deckIndex = deckIndex,
               runAnalysis = shouldAnalyze,
+              onPlayable = { name, rate, seconds ->
+                early = true
+                updateDeck(deckIndex) {
+                  it.copy(
+                    trackUri = uriStr, trackName = knownTitle ?: name,
+                    trackArtist = knownArtist ?: "Local File", trackSampleRate = rate,
+                    isLoading = false, isAnalyzing = shouldAnalyze, isPlaying = false,
+                    progressFraction = 0f, positionSeconds = 0f, durationSeconds = seconds,
+                    waveformPeaks = FloatArray(0), bpm = existingRecord.bpm,
+                    musicalKey = existingRecord.musicalKey,
+                    beatOffsetMs = existingRecord.beatOffsetMs, hotCues = emptyList(),
+                    platterAngleDeg = 0f,
+                  )
+                }
+                ensureEngineStarted()
+              },
             )
           result
             .onSuccess { meta ->
@@ -987,9 +1007,9 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                   isLoading = false,
                   isAnalyzing = false,
                   errorMessage = null,
-                  isPlaying = false,
-                  progressFraction = 0f,
-                  positionSeconds = 0f,
+                  isPlaying = if (early) it.isPlaying else false,
+                  progressFraction = if (early) it.progressFraction else 0f,
+                  positionSeconds = if (early) it.positionSeconds else 0f,
                   durationSeconds = meta.durationSeconds,
                   waveformPeaks = meta.waveformPeaks,
                   bpm = savedBpm,
@@ -1000,7 +1020,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                   loopOutMs = savedLoop?.outPositionMs,
                   activeLoopBeats = null,
                   isLoopActive = false,
-                  platterAngleDeg = 0f,
+                  platterAngleDeg = if (early) it.platterAngleDeg else 0f,
                 )
               }
 
@@ -1206,6 +1226,42 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         updateDeck(deckIndex) { it.copy(hotCues = updated) }
       }
     }
+  }
+
+  // ---- Performance: beat jump, loop roll, extra FX ----
+
+  private val rollStart = arrayOfNulls<Pair<Double, Long>>(2)
+
+  fun beatJump(deckIndex: Int, beats: Int) {
+    val deck = getDeck(deckIndex)
+    val bpm = deck.bpm ?: return
+    if (!deck.isLoaded || bpm <= 0f || deck.durationSeconds <= 0f) return
+    val target = deck.positionMs + beats * 60_000.0 / bpm
+    onSeekCommit(deckIndex, (target / (deck.durationSeconds * 1000.0)).toFloat().coerceIn(0f, 1f))
+  }
+
+  fun loopRoll(deckIndex: Int, beats: Float, down: Boolean) {
+    val deck = getDeck(deckIndex)
+    val bpm = deck.bpm ?: return
+    if (bpm <= 0f || deck.durationSeconds <= 0f) return
+    if (down) {
+      if (!deck.isPlaying) return
+      val start = deck.positionMs.toDouble()
+      rollStart[deckIndex] = start to System.nanoTime()
+      audioEngine?.setLoopRangeMs(deckIndex, start, start + beats * 60_000.0 / bpm, true)
+    } else {
+      val (start, began) = rollStart[deckIndex] ?: return
+      rollStart[deckIndex] = null
+      audioEngine?.clearLoop(deckIndex)
+      updateDeck(deckIndex) { it.copy(isLoopActive = false, activeLoopBeats = null) }
+      val target = start + (System.nanoTime() - began) / 1e6 * deck.pitchRate
+      onSeekCommit(deckIndex, (target / (deck.durationSeconds * 1000.0)).toFloat().coerceIn(0f, 1f))
+    }
+  }
+
+  fun setExtraFx(deckIndex: Int, kind: Int, on: Boolean) {
+    getDeck(deckIndex).effectiveBpm?.let { audioEngine?.setFxBpm(deckIndex, it) }
+    audioEngine?.setFxExtra(deckIndex, kind, on)
   }
 
   // ---- Seamless Loops ----
@@ -1496,7 +1552,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
   // ---- Phase 4B: One-Shot Polyphonic Sampler Pads ----
 
   fun triggerSamplerPad(padIndex: Int) {
-    if (padIndex !in 0..7) return
+    if (padIndex !in 0..23) return
     ensureEngineStarted()
     audioEngine?.triggerSamplePad(padIndex)
   }
@@ -1508,7 +1564,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun importCustomSampleForPad(context: Context, padIndex: Int, uri: Uri) {
-    if (padIndex !in 0..7) return
+    if (padIndex !in 0..23) return
     val ctx = context.applicationContext
     viewModelScope.launch(Dispatchers.IO) {
       val result = AudioDecoder.decode(ctx, uri)

@@ -56,6 +56,7 @@ public:
         float& outConfidence
     );
     int64_t finishTrackLoad(int32_t deckIndex);
+    bool publishTrackLoad(int32_t deckIndex);
     void cancelTrackLoad(int32_t deckIndex);
     void unloadTrack(int32_t deckIndex);
 
@@ -76,6 +77,9 @@ public:
     void clearLoop(int32_t deckIndex) noexcept;
 
     // Real-time FX chain & Tape Stop (lock-free atomics).
+    void setFxExtra(int32_t deckIndex, int32_t kind, bool on) noexcept {
+        if (deckIndex >= 0 && deckIndex < kDeckCount) decks_[deckIndex].setFxExtra(kind, on);
+    }
     void setFxEcho(int32_t deckIndex, bool active) noexcept;
     void setFxReverb(int32_t deckIndex, bool active) noexcept;
     void setFxFlanger(int32_t deckIndex, bool active) noexcept;
@@ -127,6 +131,12 @@ public:
     void onErrorAfterClose(oboe::AudioStream* oboeStream, oboe::Result error) override;
 
 private:
+    // Progressive load: fixed-size buffer filled while it may already be playing.
+    TrackBuffer* pending_[2] = {nullptr, nullptr};
+    TrackBuffer* live_[2] = {nullptr, nullptr};
+    size_t written_[2] = {0, 0};
+    void publishLocked(int32_t deckIndex);
+
     static constexpr uint32_t kRecRingSize = 262144; // ~2.7s stereo float ring buffer (power of 2)
 
     struct RetiredBuffer {
