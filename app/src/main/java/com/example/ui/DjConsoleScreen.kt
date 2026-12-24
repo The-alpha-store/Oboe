@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -24,6 +25,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -45,8 +49,6 @@ import com.example.audio.CamelotMatchType
 import com.example.audio.CamelotMatcher
 import com.example.audio.TrackCache
 import com.example.data.TrackEntity
-import com.example.gl.CameraPreset
-import com.example.gl.Turntable3DStageView
 import com.example.ui.components.FxStripOverlay
 import com.example.ui.components.GraphicEqOverlay
 import com.example.ui.components.LibraryOverlayDrawer
@@ -104,48 +106,31 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
 
   Box(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
     Column(Modifier.fillMaxSize().padding(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      TopStrip(ui, viewModel, onLibrary = { showLibrary = true }, onSettings = {
-        viewModel.refreshRecordings()
-        showSettings = true
-      })
-      Waves(ui, viewModel)
-      NextRail(next, autoMix.status, onMix = { autoMix.toggle(context, next.firstOrNull()) }) { track ->
-        val idle = if (!ui.deckA.isPlaying) 0 else if (!ui.deckB.isPlaying) 1 else null
-        if (idle != null) viewModel.loadTrackFromLibrary(context, idle, track)
-      }
-      if (ui.is3DEnabled) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-          val stage = remember(ui) { buildStage3DState(ui) }
-          Turntable3DStageView(
-            state = stage,
-            onScratchStart = viewModel::onScratchStart,
-            onScratchRotateDegrees = viewModel::onScratchRotateDegrees,
-            onScratchEnd = viewModel::onScratchEnd,
-            modifier = Modifier.fillMaxSize(),
-          )
-          Row(Modifier.align(Alignment.TopCenter).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            CameraPreset.entries.forEach { preset ->
-              Key(preset.label, Orange, ui.cameraPreset == preset, Modifier.height(36.dp).width(76.dp)) {
-                viewModel.setCameraPreset(preset)
-              }
-            }
-          }
-          Row(Modifier.align(Alignment.BottomCenter).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(ui.deckA to Orange, ui.deckB to Blue).forEach { (deck, color) ->
-              val i = deck.deckIndex
-              val size = Modifier.height(48.dp).width(72.dp)
-              Key("CUE ${deck.label}", color, false, size) { viewModel.cue(i) }
-              Key(if (deck.isPlaying) "PAUSE" else "PLAY", color, deck.isPlaying, size) { viewModel.togglePlayPause(i) }
-              Key("SYNC", color, deck.isSynced, size) { viewModel.onSyncDeck(i) }
-            }
-          }
+      TopStrip(
+        ui, viewModel,
+        onLibrary = { showLibrary = true },
+        onSettings = {
+          viewModel.refreshRecordings()
+          showSettings = true
+        },
+      ) {
+        NextRail(next, autoMix.status, onMix = { autoMix.toggle(context, next.firstOrNull()) }) { track ->
+          val idle = if (!ui.deckA.isPlaying) 0 else if (!ui.deckB.isPlaying) 1 else null
+          if (idle != null) viewModel.loadTrackFromLibrary(context, idle, track)
         }
-      } else {
-        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+      }
+      Waves(ui, viewModel)
+      val console: @Composable (Modifier) -> Unit = { m ->
+        Row(m, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
           Deck(ui.deckA, Orange, viewModel, { showLibrary = true }, Modifier.weight(1f).fillMaxHeight())
-          Mixer(ui, viewModel, drawer, ::toggle, Modifier.width(232.dp).fillMaxHeight())
+          Mixer(ui, viewModel, drawer, ::toggle, Modifier.width(196.dp).fillMaxHeight())
           Deck(ui.deckB, Blue, viewModel, { showLibrary = true }, Modifier.weight(1f).fillMaxHeight())
         }
+      }
+      if (ui.is3DEnabled) {
+        Stage3D(Modifier.weight(1f).fillMaxWidth()) { console(Modifier.fillMaxSize()) }
+      } else {
+        console(Modifier.weight(1f).fillMaxWidth())
       }
     }
 
@@ -300,19 +285,21 @@ private fun Hold(label: String, color: Color, modifier: Modifier, onPress: (Bool
 }
 
 @Composable
-private fun TopStrip(ui: DjConsoleUiState, vm: DjViewModel, onLibrary: () -> Unit, onSettings: () -> Unit) {
-  val size = Modifier.width(76.dp).fillMaxHeight()
+private fun TopStrip(
+  ui: DjConsoleUiState,
+  vm: DjViewModel,
+  onLibrary: () -> Unit,
+  onSettings: () -> Unit,
+  middle: @Composable RowScope.() -> Unit,
+) {
+  val size = Modifier.width(68.dp).fillMaxHeight()
   Row(
     Modifier.fillMaxWidth().height(36.dp),
     horizontalArrangement = Arrangement.spacedBy(6.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Key("LIBRARY", Orange, false, size, onClick = onLibrary)
-    Text("DECKLAB", color = Color.White, fontWeight = FontWeight.Black, fontSize = 15.sp)
-    Spacer(Modifier.weight(1f))
-    Text("MASTER", color = Muted, fontSize = 10.sp)
-    Slide(ui.masterVolume, 0f..1f, Orange, Modifier.width(180.dp).fillMaxHeight(), vm::setMasterVolume)
-    Spacer(Modifier.weight(1f))
+    middle()
     val rec = if (ui.isRecording) "■ %d:%02d".format(ui.recordingSeconds / 60, ui.recordingSeconds % 60) else "● REC"
     Key(rec, Color(0xFFFF3B4A), ui.isRecording, size, onClick = vm::toggleRecording)
     Key("3D", Blue, ui.is3DEnabled, size, onClick = vm::toggle3D)
@@ -436,7 +423,7 @@ internal fun Knob(
 
 @Composable
 private fun Waves(ui: DjConsoleUiState, vm: DjViewModel) {
-  Column(Modifier.fillMaxWidth().height(96.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+  Column(Modifier.fillMaxWidth().height(54.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
     Wave(ui.deckA, Orange, vm, Modifier.weight(1f).fillMaxWidth())
     Wave(ui.deckB, Blue, vm, Modifier.weight(1f).fillMaxWidth())
   }
@@ -547,7 +534,7 @@ private fun Platter(deck: DeckUiState, color: Color, vm: DjViewModel, modifier: 
       }
     }
     Box(
-      Modifier.fillMaxSize(0.66f).rotate(deck.platterAngleDeg).clip(CircleShape).background(PanelHi),
+      Modifier.fillMaxSize(0.82f).rotate(deck.platterAngleDeg).clip(CircleShape).background(PanelHi),
       contentAlignment = Alignment.Center,
     ) {
       val bitmap = art
@@ -579,7 +566,7 @@ private fun Deck(deck: DeckUiState, color: Color, vm: DjViewModel, onLibrary: ()
     modifier.background(Panel, RoundedCornerShape(10.dp)).padding(6.dp),
     verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
-    Row(Modifier.fillMaxWidth().height(34.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(Modifier.fillMaxWidth().height(30.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
       Column(Modifier.weight(1f).clickable { if (deck.errorMessage != null) vm.dismissDeckError(i) else onLibrary() }) {
         Text(
           deck.errorMessage ?: deck.trackName ?: "Tap to choose a song",
@@ -589,10 +576,12 @@ private fun Deck(deck: DeckUiState, color: Color, vm: DjViewModel, onLibrary: ()
         val bpm = deck.effectiveBpm?.let { "%.1f".format(it) } ?: "--"
         Text("-%d:%02d  %s BPM  %s".format(left / 60, left % 60, bpm, deck.musicalKey ?: ""), color = color, fontSize = 10.sp, lineHeight = 12.sp)
       }
-      val chip = Modifier.width(38.dp).fillMaxHeight()
+      val chip = Modifier.width(34.dp).fillMaxHeight()
       Key("SLIP", color, deck.slipEnabled, chip) { vm.toggleSlipMode(i) }
       Key("PFL", color, deck.headphoneCue, chip) { vm.toggleHeadphoneCue(i) }
     }
+
+    Overview(deck, color, vm)
 
     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       Column(Modifier.width(36.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -612,12 +601,12 @@ private fun Deck(deck: DeckUiState, color: Color, vm: DjViewModel, onLibrary: ()
       }
     }
 
-    Row(Modifier.fillMaxWidth().height(26.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+    Row(Modifier.fillMaxWidth().height(24.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
       listOf("CUE", "LOOP", "JUMP", "ROLL", "STEMS").forEach { name ->
         Key(name, color, tab == name, Modifier.weight(1f).fillMaxHeight()) { tab = name }
       }
     }
-    Row(Modifier.fillMaxWidth().height(46.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+    Row(Modifier.fillMaxWidth().height(40.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
       val pad = Modifier.weight(1f).fillMaxHeight()
       when (tab) {
         "CUE" -> {
@@ -676,12 +665,10 @@ private fun Mixer(
   toggle: (String) -> Unit,
   modifier: Modifier,
 ) {
-  var tone by rememberSaveable { mutableStateOf(false) }
   Column(
     modifier.background(Panel, RoundedCornerShape(10.dp)).padding(6.dp),
     verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
-    Key(if (tone) "HIDE TONE" else "TONE", Muted, tone, Modifier.fillMaxWidth().height(24.dp)) { tone = !tone }
     Row(Modifier.fillMaxWidth().height(28.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
       listOf("EQ", "FX", "PADS").forEach { name ->
         Key(name, Orange, drawer == name, Modifier.weight(1f).fillMaxHeight()) { toggle(name) }
@@ -689,16 +676,20 @@ private fun Mixer(
       Key("FADE", Blue, ui.autoFadeActive, Modifier.weight(1f).fillMaxHeight(), onClick = vm::triggerAutoFade)
     }
     Row(Modifier.weight(1f).fillMaxWidth()) {
-      if (tone) Strip(ui.deckA, Orange, vm, Modifier.width(52.dp).fillMaxHeight())
-      Row(Modifier.weight(1f).fillMaxHeight()) {
+      Strip(ui.deckA, Orange, vm, Modifier.width(44.dp).fillMaxHeight())
+      Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+      Knob("MASTER", ui.masterVolume, 0f, 1f, 0.85f, Color.White, Modifier.height(52.dp), vm::setMasterVolume)
+      Row(Modifier.weight(1f).fillMaxWidth()) {
         listOf(ui.deckA to Orange, ui.deckB to Blue).forEach { (deck, color) ->
           Meter(deck.rmsL, Modifier.width(6.dp).fillMaxHeight())
           Fader(deck.volume, 0f..1f, color, Modifier.weight(1f).fillMaxHeight(), 0.85f) { vm.setVolume(deck.deckIndex, it) }
         }
       }
-      if (tone) Strip(ui.deckB, Blue, vm, Modifier.width(52.dp).fillMaxHeight())
+      }
+      Strip(ui.deckB, Blue, vm, Modifier.width(44.dp).fillMaxHeight())
     }
-    Slide(ui.crossfader, -1f..1f, Color.White, Modifier.fillMaxWidth().height(40.dp), vm::setCrossfader)
+    Text("A   CROSSFADER   B", color = Muted, fontSize = 9.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+    Slide(ui.crossfader, -1f..1f, Color.White, Modifier.fillMaxWidth().height(34.dp), vm::setCrossfader)
     Key("AUTO ${ui.autoFadeDurationSec}s", Muted, false, Modifier.fillMaxWidth().height(22.dp), onClick = vm::cycleAutoFadeDuration)
   }
 }
@@ -746,7 +737,8 @@ private fun rankNext(ui: DjConsoleUiState, tracks: List<TrackEntity>, played: Se
       }
       key + tempo
     }
-    .take(3)
+    .distinctBy { it.title }
+    .take(2)
     .toList()
 }
 
@@ -758,6 +750,14 @@ private class AutoMix(private val vm: DjViewModel, private val scope: CoroutineS
     private set
   private var job: Job? = null
   private var bassTouched = false
+
+  private fun notice(text: String) {
+    status = text
+    scope.launch {
+      delay(2500)
+      if (status == text) status = null
+    }
+  }
 
   private fun deck(i: Int) = vm.uiState.value.let { if (i == 0) it.deckA else it.deckB }
 
@@ -772,7 +772,7 @@ private class AutoMix(private val vm: DjViewModel, private val scope: CoroutineS
       state.deckA.isPlaying -> 0
       state.deckB.isPlaying -> 1
       else -> {
-        status = "Play a song first"
+        notice("Play a song first")
         return
       }
     }
@@ -795,7 +795,7 @@ private class AutoMix(private val vm: DjViewModel, private val scope: CoroutineS
     val queued = deck(to)
     if (!queued.isPlaying && (!queued.isLoaded || queued.positionSeconds > 1f)) {
       if (suggestion == null) {
-        status = "Scan your library first"
+        notice("Scan your library first")
         return
       }
       status = "Loading ${suggestion.title}"
@@ -805,7 +805,7 @@ private class AutoMix(private val vm: DjViewModel, private val scope: CoroutineS
         deck(to).errorMessage == null
       }
       if (ready != true) {
-        status = "Could not load next song"
+        notice("Could not load next song")
         return
       }
     }
@@ -860,12 +860,116 @@ private class AutoMix(private val vm: DjViewModel, private val scope: CoroutineS
 }
 
 @Composable
-private fun NextRail(tracks: List<TrackEntity>, status: String?, onMix: () -> Unit, onPick: (TrackEntity) -> Unit) {
-  Row(Modifier.fillMaxWidth().height(36.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-    Key(status ?: "AUTO MIX", Green, status?.startsWith("Mixing") == true, Modifier.width(190.dp).fillMaxHeight(), onClick = onMix)
-    tracks.forEach { track ->
-      val info = listOfNotNull(track.bpm?.let { "%.0f".format(it) }, track.musicalKey).joinToString(" ")
-      Key("${track.title.take(22)}  $info", Muted, false, Modifier.weight(1f).fillMaxHeight()) { onPick(track) }
+private fun RowScope.NextRail(tracks: List<TrackEntity>, status: String?, onMix: () -> Unit, onPick: (TrackEntity) -> Unit) {
+  Key(status ?: "AUTO MIX", Green, status?.startsWith("Mixing") == true, Modifier.width(130.dp).fillMaxHeight(), onClick = onMix)
+  tracks.take(2).forEach { track ->
+    val info = listOfNotNull(track.bpm?.let { "%.0f".format(it) }, track.musicalKey).joinToString(" ")
+    Key("${track.title.take(18)}  $info", Muted, false, Modifier.weight(1f).fillMaxHeight()) { onPick(track) }
+  }
+  if (tracks.isEmpty()) Spacer(Modifier.weight(1f))
+}
+
+/** Whole song at a glance: tap to jump, numbered marks show hot cues. */
+@Composable
+private fun Overview(deck: DeckUiState, color: Color, vm: DjViewModel) {
+  val current by rememberUpdatedState(deck)
+  val peaks = TrackCache.waves[deck.trackUri.orEmpty()] ?: deck.waveformPeaks
+  Canvas(
+    Modifier.fillMaxWidth().height(20.dp).background(Color.Black).pointerInput(deck.deckIndex) {
+      detectTapGestures { if (current.isLoaded) vm.onSeekCommit(current.deckIndex, it.x / size.width) }
+    }
+  ) {
+    val bars = 120
+    val step = size.width / bars
+    if (peaks.isNotEmpty()) {
+      for (i in 0 until bars) {
+        val h = size.height * peaks[i * peaks.size / bars].coerceIn(0.08f, 1f)
+        val done = i.toFloat() / bars < current.progressFraction
+        drawRect(if (done) color else Color.White.copy(alpha = 0.45f), Offset(i * step, (size.height - h) / 2f), Size(step * 0.7f, h))
+      }
+    }
+    val duration = deck.durationSeconds * 1000f
+    if (duration > 0f) {
+      deck.hotCues.forEach { cue ->
+        val x = size.width * (cue.positionMs / duration).coerceIn(0f, 1f)
+        drawRect(Green, Offset(x, 0f), Size(2.dp.toPx(), size.height))
+      }
+    }
+  }
+}
+
+/**
+ * The working console as a solid object on a wooden floor. Drag the floor to tilt,
+ * pinch to zoom, twist with two fingers to turn it. LOCK freezes the view.
+ */
+@Composable
+private fun Stage3D(modifier: Modifier, console: @Composable () -> Unit) {
+  var tilt by rememberSaveable { mutableStateOf(32f) }
+  var side by rememberSaveable { mutableStateOf(0f) }
+  var spin by rememberSaveable { mutableStateOf(0f) }
+  var zoom by rememberSaveable { mutableStateOf(0.82f) }
+  var locked by rememberSaveable { mutableStateOf(false) }
+  fun view(newTilt: Float, newZoom: Float) {
+    tilt = newTilt
+    zoom = newZoom
+    side = 0f
+    spin = 0f
+  }
+
+  Box(
+    modifier.clipToBounds().pointerInput(locked) {
+      if (!locked) {
+        detectTransformGestures { _, pan, pinch, twist ->
+          side = (side + pan.x * 0.12f).coerceIn(-35f, 35f)
+          tilt = (tilt - pan.y * 0.15f).coerceIn(0f, 55f)
+          zoom = (zoom * pinch).coerceIn(0.5f, 1.4f)
+          spin = (spin + twist) % 360f
+        }
+      }
+    }
+  ) {
+    Canvas(Modifier.fillMaxSize()) {
+      val plank = 34.dp.toPx()
+      var y = 0f
+      var row = 0
+      while (y < size.height) {
+        drawRect(if (row % 2 == 0) Color(0xFF5A3A22) else Color(0xFF4C301C), Offset(0f, y), Size(size.width, plank - 1f))
+        var x = (row * 97f) % 240.dp.toPx()
+        while (x < size.width) {
+          drawLine(Color.Black.copy(alpha = 0.35f), Offset(x, y), Offset(x, y + plank), 2f)
+          x += 240.dp.toPx()
+        }
+        y += plank
+        row++
+      }
+      drawRect(Brush.radialGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)), center, size.width * 0.65f))
+    }
+    Box(
+      Modifier.fillMaxSize()
+        .graphicsLayer {
+          rotationX = tilt
+          rotationY = side
+          rotationZ = spin
+          scaleX = zoom
+          scaleY = zoom
+          cameraDistance = 14f * density
+        }
+        .drawBehind {
+          val round = CornerRadius(14.dp.toPx())
+          drawRoundRect(Color.Black.copy(alpha = 0.45f), Offset(0f, 34.dp.toPx()), size, round)
+          for (depth in 16 downTo 1) {
+            drawRoundRect(Color(0xFF17181D), Offset(0f, depth.dp.toPx()), size, round)
+          }
+          drawRoundRect(Orange, Offset(0f, 0f), size, round, style = Stroke(2.dp.toPx()))
+        }
+        .padding(6.dp)
+    ) { console() }
+    Column(Modifier.align(Alignment.CenterEnd).padding(4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+      val button = Modifier.width(52.dp).height(34.dp)
+      Key("TOP", Orange, false, button) { view(0f, 0.9f) }
+      Key("DJ", Orange, false, button) { view(32f, 0.82f) }
+      Key("HERO", Orange, false, button) { view(50f, 0.95f) }
+      Key("LOCK", Blue, locked, button) { locked = !locked }
     }
   }
 }
