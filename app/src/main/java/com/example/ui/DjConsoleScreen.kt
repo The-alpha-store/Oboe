@@ -160,7 +160,7 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
     ) {
       // Top Bar: Logo + Offline pill + Master Vol | Dual Stacked Waveforms | Timecodes + REC + Lib + 3D + Settings
       TopConsoleBar(
-        uiState = uiState,
+        uiState = uiState.copy(deckA = uiState.deckA.withDetail(), deckB = uiState.deckB.withDetail()),
         onMasterVolumeChange = viewModel::setMasterVolume,
         onSeekA = { frac -> viewModel.onSeekCommit(NativeAudioEngine.DECK_A, frac) },
         onSeekB = { frac -> viewModel.onSeekCommit(NativeAudioEngine.DECK_B, frac) },
@@ -176,8 +176,6 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
           showSettingsDialog = true
         },
       )
-
-      PerformPanel(uiState, viewModel)
 
       // Main Stage: Full-bleed OpenGL ES 3.0 3D Stage (when 3D toggled ON) OR Classic 2D Hardware Console
       if (uiState.is3DEnabled) {
@@ -356,6 +354,9 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
           verticalAlignment = Alignment.CenterVertically,
         ) {
           DeckPanel(
+            onBeatJump = { viewModel.beatJump(0, it) },
+            onLoopRoll = { beats, down -> viewModel.loopRoll(0, beats, down) },
+            onExtraFx = { kind, down -> viewModel.setExtraFx(0, kind, down) },
             state = uiState.deckA,
             accentColor = DeckACyan,
             accentContainer = DeckACyanContainer,
@@ -495,6 +496,9 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
           )
 
           DeckPanel(
+            onBeatJump = { viewModel.beatJump(1, it) },
+            onLoopRoll = { beats, down -> viewModel.loopRoll(1, beats, down) },
+            onExtraFx = { kind, down -> viewModel.setExtraFx(1, kind, down) },
             state = uiState.deckB,
             accentColor = DeckBAmber,
             accentContainer = DeckBAmberContainer,
@@ -759,3 +763,6 @@ private fun GlassActionPill(
     }
   }
 }
+
+private fun DeckUiState.withDetail(): DeckUiState =
+  com.example.audio.TrackCache.waves[trackUri.orEmpty()]?.let { copy(waveformPeaks = it) } ?: this

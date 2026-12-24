@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -104,6 +109,9 @@ fun DeckPanel(
   onPitchBend: (Float) -> Unit = {},
   onSeekFraction: (Float) -> Unit = {},
   modifier: Modifier = Modifier,
+  onBeatJump: (Int) -> Unit = {},
+  onLoopRoll: (Float, Boolean) -> Unit = { _, _ -> },
+  onExtraFx: (Int, Boolean) -> Unit = { _, _ -> },
 ) {
   val deckTag = if (state.deckIndex == 0) "deck_a" else "deck_b"
   val tiltX by animateFloatAsState(
@@ -327,59 +335,15 @@ fun DeckPanel(
       }
     }
 
-    Spacer(modifier = Modifier.height(5.dp))
-
-    // Bottom performance pad bank: [SYNC/CUE/PLAY] | [HOT CUE 1-4 + IN/OUT/<< >>] | [LOOP 1-8 + STEMS]
+    // Transport on the left, one tabbed row of large pads on the right.
+    var tab by rememberSaveable { mutableStateOf("CUES") }
     Row(
-      modifier = Modifier.fillMaxWidth().height(74.dp),
-      horizontalArrangement = Arrangement.spacedBy(5.dp),
-      verticalAlignment = Alignment.Bottom,
+      modifier = Modifier.fillMaxWidth().height(96.dp),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      // Transport cluster: SYNC, CUE, PLAY/PAUSE
-      Column(
-        modifier = Modifier.width(74.dp).fillMaxHeight(),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-      ) {
-        Surface(
-          onClick = onSyncClick,
-          enabled = canSync,
-          shape = RoundedCornerShape(5.dp),
-          color =
-            when {
-              state.isSynced -> accentColor
-              canSync -> accentContainer
-              else -> ControlWell
-            },
-          border =
-            BorderStroke(
-              if (state.isSynced) 1.2.dp else 0.8.dp,
-              when {
-                state.isSynced -> accentColor
-                canSync -> accentColor.copy(alpha = 0.7f)
-                else -> HairlineSubtle
-              },
-            ),
-          modifier = Modifier.fillMaxWidth().height(18.dp).testTag("${deckTag}_sync_button"),
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Text(
-              text = "SYNC",
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp),
-              color =
-                when {
-                  state.isSynced -> ConsoleBackground
-                  canSync -> accentColor
-                  else -> TextMuted
-                },
-            )
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth().weight(1f),
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
+      Column(Modifier.width(116.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SmallPad("SYNC", state.isSynced, accentColor, canSync, onSyncClick, Modifier.fillMaxWidth().height(28.dp).testTag("${deckTag}_sync_button"))
+        Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           HardwareRingButton(
             ringColor = Color(0xFFFF8C1A),
             active = state.isLoaded && !state.isPlaying,
@@ -387,15 +351,7 @@ fun DeckPanel(
             onClick = onCueClick,
             testTag = "${deckTag}_cue_button",
             modifier = Modifier.weight(1f).fillMaxHeight(),
-          ) {
-            Text(
-              text = "CUE",
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.8.sp, letterSpacing = 0.2.sp),
-              color = if (state.isLoaded) Color.White else TextSecondary,
-              maxLines = 1,
-            )
-          }
-
+          ) { Text("CUE", style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 1) }
           HardwareRingButton(
             ringColor = if (state.isPlaying) MeterGreen else accentColor,
             active = state.isPlaying,
@@ -405,209 +361,96 @@ fun DeckPanel(
             modifier = Modifier.weight(1f).fillMaxHeight(),
           ) {
             Icon(
-              imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+              if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
               contentDescription = if (state.isPlaying) "Pause" else "Play",
-              tint =
-                when {
-                  !state.isLoaded -> TextSecondary
-                  state.isPlaying -> MeterGreen
-                  else -> Color.White
-                },
-              modifier = Modifier.size(18.dp),
+              tint = if (state.isPlaying) MeterGreen else Color.White,
+              modifier = Modifier.size(28.dp),
             )
           }
         }
       }
 
-      // Hot Cues (1-4) + Loop IN/OUT + Beat Nudge << >>
-      Column(
-        modifier = Modifier.weight(1.15f).fillMaxHeight(),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-      ) {
-        Text(
-          text = "HOT CUE",
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, lineHeight = 8.sp),
-          color = TextMuted,
-          modifier = Modifier.padding(start = 2.dp),
-        )
-        Row(
-          modifier = Modifier.fillMaxWidth().weight(1f),
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-          for (slot in 1..4) {
-            val cue = state.hotCueForSlot(slot)
-            val isSet = cue != null
-            val padColor = PAD_COLORS[slot - 1]
-            val padModifier =
-              if (state.isLoaded && isSet && state.slipEnabled) {
-                Modifier.pointerInput(slot, state.slipEnabled) {
-                  awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    onHotCuePressSlip(slot)
-                    waitForUpOrCancellation()
-                    onHotCueReleaseSlip()
+      Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth().height(28.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+          listOf("CUES", "LOOP", "JUMP", "ROLL", "STEMS").forEach { name ->
+            SmallPad(name, tab == name, accentColor, true, { tab = name }, Modifier.weight(1f).fillMaxHeight())
+          }
+        }
+        Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          val pad = Modifier.weight(1f).fillMaxHeight()
+          when (tab) {
+            "CUES" -> for (slot in 1..4) {
+              val isSet = state.hotCueForSlot(slot) != null
+              val color = PAD_COLORS[slot - 1]
+              val gesture =
+                if (state.isLoaded && isSet && state.slipEnabled) {
+                  Modifier.pointerInput(slot) {
+                    awaitEachGesture {
+                      awaitFirstDown(requireUnconsumed = false)
+                      onHotCuePressSlip(slot)
+                      waitForUpOrCancellation()
+                      onHotCueReleaseSlip()
+                    }
                   }
+                } else {
+                  Modifier.combinedClickable(
+                    enabled = state.isLoaded,
+                    onClick = { onHotCueTap(slot) },
+                    onLongClick = { onHotCueLongPress(slot) },
+                  )
                 }
-              } else {
-                Modifier.combinedClickable(
-                  enabled = state.isLoaded,
-                  onClick = { onHotCueTap(slot) },
-                  onLongClick = { onHotCueLongPress(slot) },
-                )
-              }
-            Box(
-              modifier =
-                Modifier.weight(1f)
-                  .fillMaxHeight()
-                  .clip(RoundedCornerShape(5.dp))
-                  .background(
-                    Brush.verticalGradient(
-                      if (isSet) {
-                        listOf(padColor.copy(alpha = 0.34f), padColor.copy(alpha = 0.16f))
-                      } else {
-                        listOf(Color(0xFF1A202A), Color(0xFF0D1117))
-                      }
-                    )
-                  )
-                  .border(
-                    width = if (isSet) 1.3.dp else 1.dp,
-                    color = if (isSet) padColor else padColor.copy(alpha = 0.58f),
-                    shape = RoundedCornerShape(5.dp),
-                  )
-                  .then(padModifier)
+              Box(
+                pad.clip(RoundedCornerShape(8.dp))
+                  .background(color.copy(alpha = if (isSet) 0.34f else 0.08f))
+                  .border(1.dp, color, RoundedCornerShape(8.dp))
+                  .then(gesture)
                   .testTag("${deckTag}_hot_cue_$slot"),
-              contentAlignment = Alignment.Center,
-            ) {
-              Text(
-                text = "$slot",
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
-                color = if (isSet) Color.White else padColor.copy(alpha = 0.9f),
+                contentAlignment = Alignment.Center,
+              ) { Text("$slot", style = MaterialTheme.typography.titleMedium, color = Color.White) }
+            }
+            "LOOP" -> {
+              SmallPad("IN", state.loopInMs != null && !state.isLoopActive, MeterYellow, state.isLoaded, onLoopIn, pad)
+              SmallPad(
+                if (state.isLoopActive) "EXIT" else "OUT", state.isLoopActive, MeterGreen,
+                state.isLoaded && (state.loopInMs != null || state.isLoopActive),
+                { if (state.isLoopActive) onExitLoop() else onLoopOut() }, pad,
               )
-            }
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth().weight(0.9f),
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-          SmallPad(
-            text = "IN",
-            active = state.loopInMs != null && !state.isLoopActive,
-            activeColor = MeterYellow,
-            enabled = state.isLoaded,
-            onClick = onLoopIn,
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-          )
-          SmallPad(
-            text = if (state.isLoopActive) "EXIT" else "OUT",
-            active = state.isLoopActive,
-            activeColor = MeterGreen,
-            enabled = state.isLoaded && (state.loopInMs != null || state.isLoopActive),
-            onClick = { if (state.isLoopActive) onExitLoop() else onLoopOut() },
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-          )
-          Surface(
-            onClick = { onNudgeMs(-250.0) },
-            enabled = state.isLoaded,
-            shape = RoundedCornerShape(5.dp),
-            color = ControlWell,
-            border = BorderStroke(0.8.dp, HairlineBorder),
-            modifier = Modifier.weight(0.9f).fillMaxHeight(),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(Icons.Filled.FastRewind, contentDescription = "Nudge back", tint = TextSecondary, modifier = Modifier.size(13.dp))
-            }
-          }
-          Surface(
-            onClick = { onNudgeMs(250.0) },
-            enabled = state.isLoaded,
-            shape = RoundedCornerShape(5.dp),
-            color = ControlWell,
-            border = BorderStroke(0.8.dp, HairlineBorder),
-            modifier = Modifier.weight(0.9f).fillMaxHeight(),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(Icons.Filled.FastForward, contentDescription = "Nudge forward", tint = TextSecondary, modifier = Modifier.size(13.dp))
-            }
-          }
-        }
-      }
-
-      // Auto-Loops (1, 2, 4, 8) + Stems toggle pills (Vocals, Drums, Bass, Melody)
-      Column(
-        modifier = Modifier.weight(1.1f).fillMaxHeight(),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "LOOP",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, lineHeight = 8.sp),
-            color = TextMuted,
-          )
-          Surface(
-            onClick = onSplitStems,
-            enabled = state.isLoaded && !state.isSplittingStems,
-            shape = RoundedCornerShape(3.dp),
-            color = if (state.stemsMlReady) accentColor.copy(alpha = 0.22f) else ControlWell,
-            border =
-              BorderStroke(
-                0.6.dp,
-                if (state.stemsMlReady || state.isSplittingStems) accentColor else HairlineSubtle,
-              ),
-            modifier = Modifier.height(12.dp).testTag("${deckTag}_stems_split_button"),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-              if (state.isSplittingStems) {
-                CircularProgressIndicator(
-                  progress = { state.stemSplitProgress.coerceIn(0.05f, 1f) },
-                  color = accentColor,
-                  strokeWidth = 1.2.dp,
-                  modifier = Modifier.size(8.dp),
+              listOf(1, 2, 4, 8).forEach { beats ->
+                SmallPad(
+                  "$beats", state.isLoopActive && state.activeLoopBeats == beats, accentColor,
+                  state.isLoaded && state.bpm != null, { onAutoLoop(beats) }, pad,
                 )
               }
-              Text(
-                text = if (state.stemsMlReady) "ML STEMS" else "STEMS",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 5.5.sp, lineHeight = 7.sp),
-                color = if (state.isLoaded) accentColor else TextMuted.copy(alpha = 0.5f),
-                maxLines = 1,
+            }
+            "JUMP" -> {
+              SmallPad("NUDGE ‹", false, accentColor, state.isLoaded, { onNudgeMs(-250.0) }, pad)
+              listOf(-4, -1, 1, 4).forEach { beats ->
+                SmallPad(
+                  if (beats < 0) "◀ ${-beats}" else "$beats ▶", false, accentColor,
+                  state.isLoaded && state.bpm != null, { onBeatJump(beats) }, pad,
+                )
+              }
+              SmallPad("NUDGE ›", false, accentColor, state.isLoaded, { onNudgeMs(250.0) }, pad)
+            }
+            "ROLL" -> {
+              listOf("⅛" to 0.125f, "¼" to 0.25f, "½" to 0.5f, "1" to 1f).forEach { (name, beats) ->
+                HoldPad(name, accentColor, pad) { down -> onLoopRoll(beats, down) }
+              }
+              HoldPad("CRUSH", accentColor, pad) { down -> onExtraFx(0, down) }
+              HoldPad("GATE", accentColor, pad) { down -> onExtraFx(1, down) }
+            }
+            else -> {
+              StemPill("Vocals", state.stemVocals, accentColor, { onToggleStem("vocals") }, pad)
+              StemPill("Drums", state.stemDrums, accentColor, { onToggleStem("drums") }, pad)
+              StemPill("Bass", state.stemBass, accentColor, { onToggleStem("bass") }, pad)
+              StemPill("Melody", state.stemMelody, accentColor, { onToggleStem("melody") }, pad)
+              SmallPad(
+                if (state.isSplittingStems) "…" else if (state.stemsMlReady) "ML ✓" else "SPLIT", state.stemsMlReady,
+                accentColor, state.isLoaded && !state.isSplittingStems, onSplitStems,
+                pad.testTag("${deckTag}_stems_split_button"),
               )
             }
           }
-        }
-        Row(
-          modifier = Modifier.fillMaxWidth().weight(1f),
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-          for (beats in listOf(1, 2, 4, 8)) {
-            val active = state.isLoopActive && state.activeLoopBeats == beats
-            SmallPad(
-              text = "$beats",
-              active = active,
-              activeColor = accentColor,
-              enabled = state.isLoaded && state.bpm != null,
-              onClick = { onAutoLoop(beats) },
-              modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth().weight(0.9f),
-          horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-        ) {
-          StemPill("Vocals", state.stemVocals, accentColor, { onToggleStem("vocals") }, Modifier.weight(1f).fillMaxHeight())
-          StemPill("Drums", state.stemDrums, accentColor, { onToggleStem("drums") }, Modifier.weight(1f).fillMaxHeight())
-          StemPill("Bass", state.stemBass, accentColor, { onToggleStem("bass") }, Modifier.weight(1f).fillMaxHeight())
-          StemPill("Melody", state.stemMelody, accentColor, { onToggleStem("melody") }, Modifier.weight(1f).fillMaxHeight())
         }
       }
     }
@@ -634,7 +477,7 @@ private fun SmallPad(
     Box(contentAlignment = Alignment.Center) {
       Text(
         text = text,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
         color = when {
           active -> activeColor
           enabled -> TextPrimary
@@ -664,7 +507,7 @@ private fun StemPill(
     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 1.dp)) {
       Text(
         text = label,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, letterSpacing = 0.sp),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.sp),
         color = if (enabled) accentColor else TextMuted.copy(alpha = 0.55f),
         maxLines = 1,
         overflow = TextOverflow.Clip,
@@ -914,4 +757,30 @@ private fun HardwareRingButton(
     }
     content()
   }
+}
+
+/** Momentary pad: reports press and release. */
+@Composable
+private fun HoldPad(label: String, accent: Color, modifier: Modifier, onPress: (Boolean) -> Unit) {
+  val action = rememberUpdatedState(onPress)
+  var held by remember { mutableStateOf(false) }
+  Box(
+    modifier
+      .clip(RoundedCornerShape(8.dp))
+      .background(accent.copy(alpha = if (held) 0.5f else 0.12f))
+      .border(1.dp, accent, RoundedCornerShape(8.dp))
+      .pointerInput(Unit) {
+        detectTapGestures(onPress = {
+          held = true
+          action.value(true)
+          try {
+            tryAwaitRelease()
+          } finally {
+            held = false
+            action.value(false)
+          }
+        })
+      },
+    contentAlignment = Alignment.Center,
+  ) { Text(label, style = MaterialTheme.typography.labelMedium, color = accent, maxLines = 1) }
 }
