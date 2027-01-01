@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -50,9 +51,15 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+private val KNOB_DOT_ANGLES_RAD = DoubleArray(9) { i -> (135f + (i / 8f) * 270f) * (PI / 180.0) }
+private val KNOB_DOT_COS = FloatArray(9) { i -> cos(KNOB_DOT_ANGLES_RAD[i]).toFloat() }
+private val KNOB_DOT_SIN = FloatArray(9) { i -> sin(KNOB_DOT_ANGLES_RAD[i]).toFloat() }
+private val KNURL_COS = FloatArray(16) { k -> cos((k.toDouble() / 16.0) * 2.0 * PI).toFloat() }
+private val KNURL_SIN = FloatArray(16) { k -> sin((k.toDouble() / 16.0) * 2.0 * PI).toFloat() }
+
 /**
  * Cached procedural brushed dark-metal surface with subtle horizontal machined striations.
- * Zero per-frame allocations (recomputed only on size change).
+ * Batches all striations into 2 cached Paths (zero per-frame allocations, minimal draw calls).
  */
 fun Modifier.brushedMetalSurface(
   topColor: Color = Color(0xFF171C24),
@@ -62,22 +69,25 @@ fun Modifier.brushedMetalSurface(
 ): Modifier =
   this.drawWithCache {
     val bgBrush = Brush.verticalGradient(listOf(topColor, midColor, bottomColor))
-    val stepPx = 3.dp.toPx().coerceAtLeast(2f)
+    val stepPx = 6.dp.toPx().coerceAtLeast(3f)
+    val majorPath = Path()
+    val minorPath = Path()
+    var y = 0f
+    var idx = 0
+    while (y < size.height) {
+      val target = if (idx % 3 == 0) majorPath else minorPath
+      target.moveTo(0f, y)
+      target.lineTo(size.width, y)
+      y += stepPx
+      idx++
+    }
+    val majorColor = Color.White.copy(alpha = sheenAlpha)
+    val minorColor = Color.White.copy(alpha = sheenAlpha * 0.45f)
+    val lineStroke = Stroke(width = 0.65f)
     onDrawBehind {
       drawRect(brush = bgBrush)
-      var y = 0f
-      var idx = 0
-      while (y < size.height) {
-        val alpha = if (idx % 3 == 0) sheenAlpha else sheenAlpha * 0.45f
-        drawLine(
-          color = Color.White.copy(alpha = alpha),
-          start = Offset(0f, y),
-          end = Offset(size.width, y),
-          strokeWidth = 0.6f,
-        )
-        y += stepPx
-        idx++
-      }
+      drawPath(path = majorPath, color = majorColor, style = lineStroke)
+      drawPath(path = minorPath, color = minorColor, style = lineStroke)
       // Subtle top rim highlight & bottom bevel shadow.
       drawLine(
         color = Color.White.copy(alpha = 0.11f),
@@ -169,7 +179,7 @@ fun RotaryKnob(
   ) {
     val domeColors = remember { listOf(Color(0xFF4A5568), Color(0xFF1F2530), Color(0xFF0D1117)) }
     val bevelColors = remember { listOf(Color.White.copy(alpha = 0.24f), Color.Transparent) }
-    val activeGlowStroke = remember(accentColor) { accentColor.copy(alpha = if (isDragging) 0.52f else 0.28f) }
+    val activeGlowStroke = remember(accentColor, isDragging) { accentColor.copy(alpha = if (isDragging) 0.52f else 0.28f) }
 
     Box(
       modifier =
@@ -205,14 +215,13 @@ fun RotaryKnob(
             // Subtle radial scale dots around knob collar.
             val dotRadius = arcRadius + 0.6.dp.toPx()
             for (i in 0..8) {
-              val a = (startAngle + (i / 8f) * sweepTotal) * (PI / 180.0)
               val isCenter = i == 4
               drawCircle(
                 color = if (isCenter) ChromeLight.copy(alpha = 0.78f) else HairlineBorder.copy(alpha = 0.9f),
                 radius = if (isCenter) 1.2.dp.toPx() else 0.7.dp.toPx(),
                 center = Offset(
-                  center.x + (dotRadius * cos(a)).toFloat(),
-                  center.y + (dotRadius * sin(a)).toFloat(),
+                  center.x + dotRadius * KNOB_DOT_COS[i],
+                  center.y + dotRadius * KNOB_DOT_SIN[i],
                 ),
               )
             }
@@ -253,13 +262,11 @@ fun RotaryKnob(
               radius = capRadius + 1.dp.toPx(),
               center = center,
             )
-            val knurls = 16
             val rIn = capRadius - 0.8.dp.toPx()
             val rOut = capRadius + 0.7.dp.toPx()
-            for (k in 0 until knurls) {
-              val a = (k.toDouble() / knurls.toDouble()) * 2.0 * PI
-              val ca = cos(a).toFloat()
-              val sa = sin(a).toFloat()
+            for (k in 0 until 16) {
+              val ca = KNURL_COS[k]
+              val sa = KNURL_SIN[k]
               drawLine(
                 color = Color(0xFF3E4756).copy(alpha = 0.65f),
                 start = Offset(center.x + rIn * ca, center.y + rIn * sa),

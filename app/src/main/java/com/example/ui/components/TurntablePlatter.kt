@@ -281,16 +281,16 @@ fun TurntablePlatter(
               drawCircle(color = Color(0xFF080A0E), radius = vinylR, center = center)
               drawCircle(brush = sheenBrush, radius = vinylR, center = center)
 
-              val grooveCount = 34
+              val grooveCount = 22
               val grooveStep = (vinylR - labelR) / grooveCount.toFloat()
-              val grooveStroke = Stroke(width = 0.55.dp.toPx())
+              val grooveStroke = Stroke(width = 0.6.dp.toPx())
               for (g in 1..grooveCount) {
                 val gr = labelR + grooveStep * g
                 val alpha =
                   when {
-                    g % 11 == 0 -> 0.11f
-                    g % 4 == 0 -> 0.062f
-                    else -> 0.026f
+                    g % 7 == 0 -> 0.11f
+                    g % 3 == 0 -> 0.062f
+                    else -> 0.028f
                   }
                 drawCircle(
                   color = Color.White.copy(alpha = alpha),

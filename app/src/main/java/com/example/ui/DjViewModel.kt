@@ -436,6 +436,9 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     // Perform all native audio library loading, Oboe stream startup, Room DB opening,
     // and file scanning off the main thread so the first UI frame renders immediately.
     viewModelScope.launch(Dispatchers.IO) {
+      // Let the initial Activity frame complete its SurfaceSyncGroup commit before
+      // contending for CPU/IO with Room startup, library load, and Oboe stream creation.
+      delay(150L)
       if (isCleared) return@launch
       val repo = getRepository()
       repo.deduplicateTracks()
