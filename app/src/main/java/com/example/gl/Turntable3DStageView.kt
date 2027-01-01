@@ -93,6 +93,7 @@ fun Turntable3DStageView(
       var prevTouchX = 0f
       var prevTouchY = 0f
       var isOrbiting = false
+      val hitAngleOut = DoubleArray(1)
 
       glView.setOnTouchListener { _, event ->
         scaleDetector.onTouchEvent(event)
@@ -109,10 +110,10 @@ fun Turntable3DStageView(
           MotionEvent.ACTION_DOWN -> {
             prevTouchX = event.x
             prevTouchY = event.y
-            val hit = renderer.hitTestPlatter(event.x, event.y)
-            if (hit != null) {
-              activeDeckScratch = hit.first
-              prevAngleRad = hit.second
+            val hitDeck = renderer.hitTestPlatterInto(event.x, event.y, hitAngleOut)
+            if (hitDeck != -1) {
+              activeDeckScratch = hitDeck
+              prevAngleRad = hitAngleOut[0]
               isOrbiting = false
               curStart.value(activeDeckScratch)
             } else {
@@ -122,12 +123,12 @@ fun Turntable3DStageView(
           }
           MotionEvent.ACTION_MOVE -> {
             if (activeDeckScratch != -1) {
-              val hit = renderer.hitTestPlatter(event.x, event.y)
-              if (hit != null && hit.first == activeDeckScratch) {
-                var delta = hit.second - prevAngleRad
+              val hitDeck = renderer.hitTestPlatterInto(event.x, event.y, hitAngleOut)
+              if (hitDeck == activeDeckScratch) {
+                var delta = hitAngleOut[0] - prevAngleRad
                 if (delta > PI) delta -= 2.0 * PI
                 if (delta < -PI) delta += 2.0 * PI
-                prevAngleRad = hit.second
+                prevAngleRad = hitAngleOut[0]
                 curRotate.value(activeDeckScratch, (delta * 180.0 / PI).toFloat())
               }
             } else if (isOrbiting) {

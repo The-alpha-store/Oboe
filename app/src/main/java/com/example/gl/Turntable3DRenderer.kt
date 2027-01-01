@@ -68,6 +68,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
   private var width = 1
   private var height = 1
   private var startTimeMs = System.currentTimeMillis()
+  private var lastFrameNs = System.nanoTime()
   private var lastFrameMs = System.currentTimeMillis()
 
   // Camera spherical coordinates (smoothly interpolated toward target)
@@ -81,8 +82,10 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
   @Volatile private var targetDist = CameraPreset.DJ.distance
   @Volatile private var targetTargetY = CameraPreset.DJ.targetY
   @Volatile private var lastPresetApplied: CameraPreset = CameraPreset.DJ
+  @Volatile private var snapCameraImmediate = false
 
-  private var camPos = floatArrayOf(0f, 3.2f, 4.2f)
+  // Reusable zero-alloc math/color scratch buffers
+  private val camPos = FloatArray(3)
   private val projMatrix = FloatArray(16)
   private val viewMatrix = FloatArray(16)
   private val vpMatrix = FloatArray(16)
@@ -90,6 +93,25 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
   private val modelMatrix = FloatArray(16)
   private val mvpMatrix = FloatArray(16)
   private val tmpMatrix = FloatArray(16)
+  private val cwModel = FloatArray(16)
+  private val hsModel = FloatArray(16)
+  private val screenModel = FloatArray(16)
+  private val rayNearIn = FloatArray(4)
+  private val rayFarIn = FloatArray(4)
+  private val rayNearOut = FloatArray(4)
+  private val rayFarOut = FloatArray(4)
+  private val glowColor4 = FloatArray(4)
+  private val stemActiveFlags = BooleanArray(4)
+
+  // Static reusable color arrays
+  private val bridgeBaseColor = floatArrayOf(0.08f, 0.10f, 0.13f)
+  private val bridgeAccent = floatArrayOf(0.65f, 0.72f, 0.85f)
+  private val plinthBaseColor = floatArrayOf(0.09f, 0.11f, 0.15f)
+  private val platterBaseColor = floatArrayOf(0.16f, 0.19f, 0.24f)
+  private val lcdBezelBaseColor = floatArrayOf(0.06f, 0.08f, 0.11f)
+  private val gimbalBaseColor = floatArrayOf(0.22f, 0.26f, 0.32f)
+  private val tubeBaseColor = floatArrayOf(0.76f, 0.80f, 0.86f)
+  private val cwBaseColor = floatArrayOf(0.20f, 0.23f, 0.28f)
 
   // Shaders
   private var metalProg = 0
@@ -98,6 +120,43 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
   private var lcdProg = 0
   private var glowProg = 0
   private var floorProg = 0
+
+  // Cached uniform locations (zero driver string lookups per frame)
+  private var floorMvpLoc = -1
+  private var floorModelLoc = -1
+  private var floorTimeLoc = -1
+  private var floorBassLoc = -1
+  private var floorMidLoc = -1
+  private var floorEcoLoc = -1
+
+  private var vinylMvpLoc = -1
+  private var vinylModelLoc = -1
+  private var vinylAccentLoc = -1
+  private var vinylCamPosLoc = -1
+  private var vinylBassLoc = -1
+  private var vinylPlayingLoc = -1
+  private var vinylEcoLoc = -1
+
+  private var texMvpLoc = -1
+  private var texSamplerLoc = -1
+  private var lcdMvpLoc = -1
+  private var lcdSamplerLoc = -1
+
+  private var metalMvpLoc = -1
+  private var metalModelLoc = -1
+  private var metalBaseColorLoc = -1
+  private var metalAccentColorLoc = -1
+  private var metalCamPosLoc = -1
+  private var metalMetallicLoc = -1
+  private var metalRoughnessLoc = -1
+  private var metalBrushedLoc = -1
+  private var metalBassLoc = -1
+  private var metalEcoLoc = -1
+
+  private var glowMvpLoc = -1
+  private var glowColorLoc = -1
+  private var glowProgressLoc = -1
+  private var glowUseProgressLoc = -1
 
   // Meshes
   private var floorMesh: GlMesh? = null
@@ -143,6 +202,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
 
   fun applyPreset(preset: CameraPreset) {
     lastPresetApplied = preset
+    snapCameraImmediate = false
     if (preset != CameraPreset.LOCK) {
       targetYawDeg = preset.yawDeg
       targetPitchDeg = preset.pitchDeg
@@ -155,52 +215,61 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     if (state.cameraPreset == CameraPreset.LOCK) return
     targetYawDeg = (targetYawDeg - deltaX * 0.28f).coerceIn(-68f, 68f)
     targetPitchDeg = (targetPitchDeg + deltaY * 0.22f).coerceIn(10f, 84f)
+    snapCameraImmediate = true
   }
 
   fun zoomCamera(scaleFactor: Float) {
     if (state.cameraPreset == CameraPreset.LOCK) return
     targetDist = (targetDist / scaleFactor).coerceIn(2.6f, 8.2f)
+    snapCameraImmediate = true
   }
 
   /**
-   * Raycast a screen touch (px) against the horizontal platter disc plane (y = PLATTER_Y).
-   * Returns pair(deckIndex 0/1, angleRadians) if the touch hits a vinyl platter, else null.
+   * Zero-allocation raycast of a screen touch (px) against the horizontal platter disc plane.
+   * Returns deckIndex (0 or 1) and writes angle (radians) into outAngleRad[0], or -1 on miss.
    */
-  fun hitTestPlatter(touchX: Float, touchY: Float): Pair<Int, Double>? {
-    if (width <= 1 || height <= 1) return null
+  fun hitTestPlatterInto(touchX: Float, touchY: Float, outAngleRad: DoubleArray): Int {
+    if (width <= 1 || height <= 1) return -1
     val ndcX = (2f * touchX / width) - 1f
     val ndcY = 1f - (2f * touchY / height)
 
-    val nearPt = FloatArray(4)
-    val farPt = FloatArray(4)
-    Matrix.multiplyMV(nearPt, 0, invVpMatrix, 0, floatArrayOf(ndcX, ndcY, -1f, 1f), 0)
-    Matrix.multiplyMV(farPt, 0, invVpMatrix, 0, floatArrayOf(ndcX, ndcY, 1f, 1f), 0)
-    if (nearPt[3] == 0f || farPt[3] == 0f) return null
+    rayNearIn[0] = ndcX; rayNearIn[1] = ndcY; rayNearIn[2] = -1f; rayNearIn[3] = 1f
+    rayFarIn[0] = ndcX; rayFarIn[1] = ndcY; rayFarIn[2] = 1f; rayFarIn[3] = 1f
+    synchronized(invVpMatrix) {
+      Matrix.multiplyMV(rayNearOut, 0, invVpMatrix, 0, rayNearIn, 0)
+      Matrix.multiplyMV(rayFarOut, 0, invVpMatrix, 0, rayFarIn, 0)
+    }
+    if (rayNearOut[3] == 0f || rayFarOut[3] == 0f) return -1
 
-    val nx = nearPt[0] / nearPt[3]
-    val ny = nearPt[1] / nearPt[3]
-    val nz = nearPt[2] / nearPt[3]
-    val fx = farPt[0] / farPt[3]
-    val fy = farPt[1] / farPt[3]
-    val fz = farPt[2] / farPt[3]
+    val invNw = 1f / rayNearOut[3]
+    val invFw = 1f / rayFarOut[3]
+    val nx = rayNearOut[0] * invNw
+    val ny = rayNearOut[1] * invNw
+    val nz = rayNearOut[2] * invNw
+    val fx = rayFarOut[0] * invFw
+    val fy = rayFarOut[1] * invFw
+    val fz = rayFarOut[2] * invFw
 
     val dy = fy - ny
-    if (kotlin.math.abs(dy) < 1e-5f) return null
+    if (kotlin.math.abs(dy) < 1e-5f) return -1
     val t = (PLATTER_Y - ny) / dy
-    if (t < 0f) return null
+    if (t < 0f) return -1
 
     val wx = nx + (fx - nx) * t
     val wz = nz + (fz - nz) * t
+    val hitRadiusSq = PLATTER_RADIUS * PLATTER_RADIUS * 1.15f
 
     val dxA = wx - DECK_A_X
-    if (dxA * dxA + wz * wz <= PLATTER_RADIUS * PLATTER_RADIUS * 1.15f) {
-      return 0 to atan2(wz.toDouble(), dxA.toDouble())
+    if (dxA * dxA + wz * wz <= hitRadiusSq) {
+      outAngleRad[0] = atan2(wz.toDouble(), dxA.toDouble())
+      return 0
     }
     val dxB = wx - DECK_B_X
-    if (dxB * dxB + wz * wz <= PLATTER_RADIUS * PLATTER_RADIUS * 1.15f) {
-      return 1 to atan2(wz.toDouble(), dxB.toDouble())
+    if (dxB * dxB + wz * wz <= hitRadiusSq) {
+      outAngleRad[0] = atan2(wz.toDouble(), dxB.toDouble())
+      return 1
     }
-    return null
+    return -1
   }
 
   override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -215,6 +284,42 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     lcdProg = GlShaders.compileProgram(GlShaders.TEXTURE_VS, GlShaders.LCD_FS)
     glowProg = GlShaders.compileProgram(GlShaders.GLOW_VS, GlShaders.GLOW_FS)
     floorProg = GlShaders.compileProgram(GlShaders.FLOOR_VS, GlShaders.FLOOR_FS)
+
+    floorMvpLoc = GLES30.glGetUniformLocation(floorProg, "uMvp")
+    floorModelLoc = GLES30.glGetUniformLocation(floorProg, "uModel")
+    floorTimeLoc = GLES30.glGetUniformLocation(floorProg, "uTime")
+    floorBassLoc = GLES30.glGetUniformLocation(floorProg, "uBassEnergy")
+    floorMidLoc = GLES30.glGetUniformLocation(floorProg, "uMidEnergy")
+    floorEcoLoc = GLES30.glGetUniformLocation(floorProg, "uEcoMode")
+
+    vinylMvpLoc = GLES30.glGetUniformLocation(vinylProg, "uMvp")
+    vinylModelLoc = GLES30.glGetUniformLocation(vinylProg, "uModel")
+    vinylAccentLoc = GLES30.glGetUniformLocation(vinylProg, "uAccentColor")
+    vinylCamPosLoc = GLES30.glGetUniformLocation(vinylProg, "uCamPos")
+    vinylBassLoc = GLES30.glGetUniformLocation(vinylProg, "uBassEnergy")
+    vinylPlayingLoc = GLES30.glGetUniformLocation(vinylProg, "uIsPlaying")
+    vinylEcoLoc = GLES30.glGetUniformLocation(vinylProg, "uEcoMode")
+
+    texMvpLoc = GLES30.glGetUniformLocation(texProg, "uMvp")
+    texSamplerLoc = GLES30.glGetUniformLocation(texProg, "uTex")
+    lcdMvpLoc = GLES30.glGetUniformLocation(lcdProg, "uMvp")
+    lcdSamplerLoc = GLES30.glGetUniformLocation(lcdProg, "uTex")
+
+    metalMvpLoc = GLES30.glGetUniformLocation(metalProg, "uMvp")
+    metalModelLoc = GLES30.glGetUniformLocation(metalProg, "uModel")
+    metalBaseColorLoc = GLES30.glGetUniformLocation(metalProg, "uBaseColor")
+    metalAccentColorLoc = GLES30.glGetUniformLocation(metalProg, "uAccentColor")
+    metalCamPosLoc = GLES30.glGetUniformLocation(metalProg, "uCamPos")
+    metalMetallicLoc = GLES30.glGetUniformLocation(metalProg, "uMetallic")
+    metalRoughnessLoc = GLES30.glGetUniformLocation(metalProg, "uRoughness")
+    metalBrushedLoc = GLES30.glGetUniformLocation(metalProg, "uBrushed")
+    metalBassLoc = GLES30.glGetUniformLocation(metalProg, "uBassEnergy")
+    metalEcoLoc = GLES30.glGetUniformLocation(metalProg, "uEcoMode")
+
+    glowMvpLoc = GLES30.glGetUniformLocation(glowProg, "uMvp")
+    glowColorLoc = GLES30.glGetUniformLocation(glowProg, "uColor")
+    glowProgressLoc = GLES30.glGetUniformLocation(glowProg, "uProgress")
+    glowUseProgressLoc = GLES30.glGetUniformLocation(glowProg, "uUseProgress")
 
     floorMesh = MeshBuilder.createFloorQuad(10.0f)
     plinthMesh = MeshBuilder.createBox(2.26f, 0.14f, 2.38f)
@@ -250,6 +355,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     lcdTexA = LcdScreenTextureRenderer(Color.parseColor("#00E5FF"), "A")
     lcdTexB = LcdScreenTextureRenderer(Color.parseColor("#FF9100"), "B")
     startTimeMs = System.currentTimeMillis()
+    lastFrameNs = System.nanoTime()
   }
 
   override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -273,6 +379,9 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
         } catch (_: InterruptedException) {}
       }
     }
+    val nowNs = System.nanoTime()
+    val dtSec = ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.08f)
+    lastFrameNs = nowNs
     lastFrameMs = System.currentTimeMillis()
     val timeSec = (lastFrameMs - startTimeMs) / 1000f
 
@@ -280,11 +389,17 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
       applyPreset(s.cameraPreset)
     }
 
-    // Smooth camera spring lerp
-    curYawDeg += (targetYawDeg - curYawDeg) * 0.14f
-    curPitchDeg += (targetPitchDeg - curPitchDeg) * 0.14f
-    curDist += (targetDist - curDist) * 0.14f
-    curTargetY += (targetTargetY - curTargetY) * 0.14f
+    // Instant 1:1 tracking while user orbits/zooms; delta-time exponential smoothing on preset snaps.
+    val camAlpha =
+      if (snapCameraImmediate) {
+        (1f - kotlin.math.exp(-36f * dtSec)).coerceIn(0f, 1f)
+      } else {
+        (1f - kotlin.math.exp(-13f * dtSec)).coerceIn(0f, 1f)
+      }
+    curYawDeg += (targetYawDeg - curYawDeg) * camAlpha
+    curPitchDeg += (targetPitchDeg - curPitchDeg) * camAlpha
+    curDist += (targetDist - curDist) * camAlpha
+    curTargetY += (targetTargetY - curTargetY) * camAlpha
 
     // Subtle bass-reactive camera micro-breathing (capped gently so scratching stays rock-steady)
     val breath = if (s.ecoQuality) 0f else (s.bassRms.coerceIn(0f, 1f) * 0.055f)
@@ -294,11 +409,15 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     val camX = (effDist * cos(pitchRad) * sin(yawRad)).toFloat()
     val camY = (curTargetY + effDist * sin(pitchRad)).toFloat()
     val camZ = (effDist * cos(pitchRad) * cos(yawRad)).toFloat()
-    camPos = floatArrayOf(camX, camY, camZ)
+    camPos[0] = camX
+    camPos[1] = camY
+    camPos[2] = camZ
 
     Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, 0f, curTargetY, 0f, 0f, 1f, 0f)
     Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
-    Matrix.invertM(invVpMatrix, 0, vpMatrix, 0)
+    synchronized(invVpMatrix) {
+      Matrix.invertM(invVpMatrix, 0, vpMatrix, 0)
+    }
 
     GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
@@ -309,8 +428,8 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     drawMetallicBox(
       mesh = bridgeMesh,
       tx = 0f, ty = 0.09f, tz = -0.08f,
-      baseColor = floatArrayOf(0.08f, 0.10f, 0.13f),
-      accent = floatArrayOf(0.65f, 0.72f, 0.85f),
+      baseColor = bridgeBaseColor,
+      accent = bridgeAccent,
       brushed = true,
       bass = s.bassRms,
       eco = s.ecoQuality,
@@ -326,12 +445,12 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     GLES30.glUseProgram(floorProg)
     Matrix.setIdentityM(modelMatrix, 0)
     Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-    GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(floorProg, "uMvp"), 1, false, mvpMatrix, 0)
-    GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(floorProg, "uModel"), 1, false, modelMatrix, 0)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(floorProg, "uTime"), timeSec)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(floorProg, "uBassEnergy"), bass)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(floorProg, "uMidEnergy"), mid)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(floorProg, "uEcoMode"), if (eco) 1f else 0f)
+    GLES30.glUniformMatrix4fv(floorMvpLoc, 1, false, mvpMatrix, 0)
+    GLES30.glUniformMatrix4fv(floorModelLoc, 1, false, modelMatrix, 0)
+    GLES30.glUniform1f(floorTimeLoc, timeSec)
+    GLES30.glUniform1f(floorBassLoc, bass)
+    GLES30.glUniform1f(floorMidLoc, mid)
+    GLES30.glUniform1f(floorEcoLoc, if (eco) 1f else 0f)
     mesh.draw()
   }
 
@@ -350,7 +469,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     drawMetallicBox(
       mesh = plinthMesh,
       tx = deckX, ty = 0.12f + floatY, tz = -0.08f,
-      baseColor = floatArrayOf(0.09f, 0.11f, 0.15f),
+      baseColor = plinthBaseColor,
       accent = accent,
       brushed = true,
       bass = bass,
@@ -361,7 +480,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     drawMetallicBox(
       mesh = platterBaseMesh,
       tx = deckX, ty = 0.21f + floatY, tz = 0f,
-      baseColor = floatArrayOf(0.16f, 0.19f, 0.24f),
+      baseColor = platterBaseColor,
       accent = accent,
       brushed = false,
       bass = bass,
@@ -375,13 +494,13 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
       Matrix.translateM(modelMatrix, 0, deckX, PLATTER_Y + floatY, 0f)
       Matrix.rotateM(modelMatrix, 0, -deck.platterAngleDeg, 0f, 1f, 0f)
       Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-      GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(vinylProg, "uMvp"), 1, false, mvpMatrix, 0)
-      GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(vinylProg, "uModel"), 1, false, modelMatrix, 0)
-      GLES30.glUniform3fv(GLES30.glGetUniformLocation(vinylProg, "uAccentColor"), 1, accent, 0)
-      GLES30.glUniform3fv(GLES30.glGetUniformLocation(vinylProg, "uCamPos"), 1, camPos, 0)
-      GLES30.glUniform1f(GLES30.glGetUniformLocation(vinylProg, "uBassEnergy"), bass)
-      GLES30.glUniform1f(GLES30.glGetUniformLocation(vinylProg, "uIsPlaying"), if (deck.isPlaying) 1f else 0f)
-      GLES30.glUniform1f(GLES30.glGetUniformLocation(vinylProg, "uEcoMode"), if (eco) 1f else 0f)
+      GLES30.glUniformMatrix4fv(vinylMvpLoc, 1, false, mvpMatrix, 0)
+      GLES30.glUniformMatrix4fv(vinylModelLoc, 1, false, modelMatrix, 0)
+      GLES30.glUniform3fv(vinylAccentLoc, 1, accent, 0)
+      GLES30.glUniform3fv(vinylCamPosLoc, 1, camPos, 0)
+      GLES30.glUniform1f(vinylBassLoc, bass)
+      GLES30.glUniform1f(vinylPlayingLoc, if (deck.isPlaying) 1f else 0f)
+      GLES30.glUniform1f(vinylEcoLoc, if (eco) 1f else 0f)
       mesh.draw()
     }
 
@@ -394,20 +513,24 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
       Matrix.translateM(modelMatrix, 0, deckX, PLATTER_Y + 0.004f + floatY, 0f)
       Matrix.rotateM(modelMatrix, 0, -deck.platterAngleDeg, 0f, 1f, 0f)
       Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-      GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(texProg, "uMvp"), 1, false, mvpMatrix, 0)
+      GLES30.glUniformMatrix4fv(texMvpLoc, 1, false, mvpMatrix, 0)
       GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
       GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
-      GLES30.glUniform1i(GLES30.glGetUniformLocation(texProg, "uTex"), 0)
+      GLES30.glUniform1i(texSamplerLoc, 0)
       labelDiscMesh?.draw()
     }
 
     // Dynamic glowing LED progress ring encircling the platter
     ledRingMesh?.let { mesh ->
+      glowColor4[0] = accent[0]
+      glowColor4[1] = accent[1]
+      glowColor4[2] = accent[2]
+      glowColor4[3] = 0.92f
       drawGlowMesh(
         mesh = mesh,
         tx = deckX, ty = 0.22f + floatY, tz = 0f,
         rotY = 0f,
-        color = floatArrayOf(accent[0], accent[1], accent[2], 0.92f),
+        color = glowColor4,
         progress = deck.progressFraction.coerceIn(0f, 1f),
         useProgress = true,
       )
@@ -417,11 +540,15 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     if (!eco) {
       haloRingMesh?.let { mesh ->
         val pulse = 0.14f + bass * 0.34f + deck.rms * 0.24f
+        glowColor4[0] = accent[0]
+        glowColor4[1] = accent[1]
+        glowColor4[2] = accent[2]
+        glowColor4[3] = pulse.coerceIn(0.05f, 0.55f)
         drawGlowMesh(
           mesh = mesh,
           tx = deckX, ty = 0.04f, tz = 0f,
           rotY = 0f,
-          color = floatArrayOf(accent[0], accent[1], accent[2], pulse.coerceIn(0.05f, 0.55f)),
+          color = glowColor4,
           progress = 1f,
           useProgress = false,
           additive = true,
@@ -458,7 +585,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     drawMetallicWithModel(
       mesh = bezel,
       model = tmpMatrix,
-      baseColor = floatArrayOf(0.06f, 0.08f, 0.11f),
+      baseColor = lcdBezelBaseColor,
       accent = accent,
       metallic = 0.78f,
       roughness = 0.30f,
@@ -477,14 +604,13 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
         isLoaded = deck.isLoaded,
       )
       val texId = lcdTex.ensureTexture()
-      val screenModel = FloatArray(16)
       Matrix.translateM(screenModel, 0, tmpMatrix, 0, 0f, 0f, 0.048f)
       Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, screenModel, 0)
       GLES30.glUseProgram(lcdProg)
-      GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(lcdProg, "uMvp"), 1, false, mvpMatrix, 0)
+      GLES30.glUniformMatrix4fv(lcdMvpLoc, 1, false, mvpMatrix, 0)
       GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
       GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
-      GLES30.glUniform1i(GLES30.glGetUniformLocation(lcdProg, "uTex"), 0)
+      GLES30.glUniform1i(lcdSamplerLoc, 0)
       quad.draw()
     }
   }
@@ -504,7 +630,7 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     drawMetallicBox(
       mesh = gimbalBaseMesh,
       tx = pivotX, ty = 0.26f + floatY, tz = pivotZ,
-      baseColor = floatArrayOf(0.22f, 0.26f, 0.32f),
+      baseColor = gimbalBaseColor,
       accent = accent,
       brushed = false,
       bass = bass,
@@ -523,21 +649,18 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
 
     // S-tube arm
     tonearmTubeMesh?.let { mesh ->
-      Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, tmpMatrix, 0)
-      drawMetallicWithModel(mesh, tmpMatrix, floatArrayOf(0.76f, 0.80f, 0.86f), accent, 0.92f, 0.20f, false, bass, eco)
+      drawMetallicWithModel(mesh, tmpMatrix, tubeBaseColor, accent, 0.92f, 0.20f, false, bass, eco)
     }
 
     // Counterweight cylinder behind pivot
     counterweightMesh?.let { mesh ->
-      val cwModel = FloatArray(16)
       Matrix.translateM(cwModel, 0, tmpMatrix, 0, 0f, 0.02f, -0.14f)
       Matrix.rotateM(cwModel, 0, 90f, 1f, 0f, 0f)
-      drawMetallicWithModel(mesh, cwModel, floatArrayOf(0.20f, 0.23f, 0.28f), accent, 0.85f, 0.35f, false, bass, eco)
+      drawMetallicWithModel(mesh, cwModel, cwBaseColor, accent, 0.85f, 0.35f, false, bass, eco)
     }
 
     // Headshell & cartridge at tip of S-tube
     headshellMesh?.let { mesh ->
-      val hsModel = FloatArray(16)
       Matrix.translateM(hsModel, 0, tmpMatrix, 0, -0.26f, -0.01f, 1.09f)
       Matrix.rotateM(hsModel, 0, -14f, 0f, 1f, 0f)
       drawMetallicWithModel(mesh, hsModel, accent, accent, 0.65f, 0.28f, false, bass, eco)
@@ -553,23 +676,30 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     eco: Boolean,
   ) {
     val mesh = stemArcMesh ?: return
-    val activeFlags = booleanArrayOf(deck.stemVocals, deck.stemDrums, deck.stemBass, deck.stemMelody)
+    stemActiveFlags[0] = deck.stemVocals
+    stemActiveFlags[1] = deck.stemDrums
+    stemActiveFlags[2] = deck.stemBass
+    stemActiveFlags[3] = deck.stemMelody
     val baseRot = timeSec * (if (deck.isPlaying) 18f else 6f) + (if (deckX < 0f) 0f else 45f)
 
     for (i in 0 until 4) {
-      val on = activeFlags[i]
+      val on = stemActiveFlags[i]
       val col = stemColors[i]
       val hoverOffset = if (eco) 0.08f else (0.07f + i * 0.028f + sin(timeSec * 2.2f + i * 1.4f) * 0.014f + (if (on) bass * 0.045f else -0.025f))
       val alpha = if (on) (0.50f + bass * 0.30f).coerceIn(0.32f, 0.85f) else 0.08f
       val arcAngle = baseRot + i * 90f
 
+      glowColor4[0] = col[0]
+      glowColor4[1] = col[1]
+      glowColor4[2] = col[2]
+      glowColor4[3] = alpha
       drawGlowMesh(
         mesh = mesh,
         tx = deckX,
         ty = PLATTER_Y + floatY + hoverOffset,
         tz = 0f,
         rotY = arcAngle,
-        color = floatArrayOf(col[0], col[1], col[2], alpha),
+        color = glowColor4,
         progress = 1f,
         useProgress = false,
         additive = true,
@@ -605,16 +735,16 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
   ) {
     GLES30.glUseProgram(metalProg)
     Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, model, 0)
-    GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(metalProg, "uMvp"), 1, false, mvpMatrix, 0)
-    GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(metalProg, "uModel"), 1, false, model, 0)
-    GLES30.glUniform3fv(GLES30.glGetUniformLocation(metalProg, "uBaseColor"), 1, baseColor, 0)
-    GLES30.glUniform3fv(GLES30.glGetUniformLocation(metalProg, "uAccentColor"), 1, accent, 0)
-    GLES30.glUniform3fv(GLES30.glGetUniformLocation(metalProg, "uCamPos"), 1, camPos, 0)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(metalProg, "uMetallic"), metallic)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(metalProg, "uRoughness"), roughness)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(metalProg, "uBrushed"), if (brushed) 1f else 0f)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(metalProg, "uBassEnergy"), bass)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(metalProg, "uEcoMode"), if (eco) 1f else 0f)
+    GLES30.glUniformMatrix4fv(metalMvpLoc, 1, false, mvpMatrix, 0)
+    GLES30.glUniformMatrix4fv(metalModelLoc, 1, false, model, 0)
+    GLES30.glUniform3fv(metalBaseColorLoc, 1, baseColor, 0)
+    GLES30.glUniform3fv(metalAccentColorLoc, 1, accent, 0)
+    GLES30.glUniform3fv(metalCamPosLoc, 1, camPos, 0)
+    GLES30.glUniform1f(metalMetallicLoc, metallic)
+    GLES30.glUniform1f(metalRoughnessLoc, roughness)
+    GLES30.glUniform1f(metalBrushedLoc, if (brushed) 1f else 0f)
+    GLES30.glUniform1f(metalBassLoc, bass)
+    GLES30.glUniform1f(metalEcoLoc, if (eco) 1f else 0f)
     mesh.draw()
   }
 
@@ -636,10 +766,10 @@ class Turntable3DRenderer : GLSurfaceView.Renderer {
     Matrix.translateM(modelMatrix, 0, tx, ty, tz)
     if (rotY != 0f) Matrix.rotateM(modelMatrix, 0, rotY, 0f, 1f, 0f)
     Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-    GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(glowProg, "uMvp"), 1, false, mvpMatrix, 0)
-    GLES30.glUniform4fv(GLES30.glGetUniformLocation(glowProg, "uColor"), 1, color, 0)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(glowProg, "uProgress"), progress)
-    GLES30.glUniform1f(GLES30.glGetUniformLocation(glowProg, "uUseProgress"), if (useProgress) 1f else 0f)
+    GLES30.glUniformMatrix4fv(glowMvpLoc, 1, false, mvpMatrix, 0)
+    GLES30.glUniform4fv(glowColorLoc, 1, color, 0)
+    GLES30.glUniform1f(glowProgressLoc, progress)
+    GLES30.glUniform1f(glowUseProgressLoc, if (useProgress) 1f else 0f)
     mesh.draw()
     if (additive) {
       GLES30.glDepthMask(true)
