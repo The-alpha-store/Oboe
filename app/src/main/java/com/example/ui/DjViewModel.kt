@@ -3,6 +3,8 @@ package com.example.ui
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioDecoder
@@ -24,6 +26,7 @@ import com.example.gl.CameraPreset
 import com.example.gl.Deck3DSnapshot
 import com.example.gl.Stage3DState
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -425,6 +428,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
   private var activeRecorder: MixRecorder? = null
   private val loadJobs = arrayOfNulls<Job>(2)
   private val analysisJobs = arrayOfNulls<Job>(2)
+  private val loadGenerations = LongArray(2)
 
   private var isSeekingA = false
   private var isSeekingB = false
@@ -955,6 +959,8 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
 
     loadJobs[deckIndex]?.cancel()
     analysisJobs[deckIndex]?.cancel()
+    val gen = ++loadGenerations[deckIndex]
+    val tapMs = SystemClock.elapsedRealtime()
     audioEngine?.clearLoop(deckIndex)
 
     updateDeck(deckIndex) {
@@ -980,21 +986,61 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
           durationMs = 0L,
           artist = knownArtist ?: "Local File",
         )
+        if (loadGenerations[deckIndex] != gen) return@launch
+        val savedCues = repo.getHotCues(uriStr)
+        val savedLoop = repo.getSavedLoop(uriStr)
+        if (loadGenerations[deckIndex] != gen) return@launch
+        val baseArtist = knownArtist ?: existingRecord.artist.takeIf { it.isNotBlank() } ?: "Local File"
         val shouldAnalyze = existingRecord.lastAnalyzedAt == null && engine?.isNativeAvailable == true
 
         if (engine != null && engine.isNativeAvailable) {
+          var playablePublished = false
           val result =
             AudioDecoder.decodeToNative(
               context = ctx,
               uri = uri,
               engine = engine,
               deckIndex = deckIndex,
-              runAnalysis = shouldAnalyze,
+              runAnalysis = false,
+              onPlayable = { name, sampleRate, estDuration, previewPeaks ->
+                if (loadGenerations[deckIndex] != gen) return@decodeToNative
+                playablePublished = true
+                val titleNow = knownTitle ?: name
+                val earlyBpm = existingRecord.bpm
+                updateDeck(deckIndex) {
+                  it.copy(
+                    trackUri = uriStr,
+                    trackName = titleNow,
+                    trackArtist = baseArtist,
+                    trackSampleRate = sampleRate,
+                    isLoading = false,
+                    isAnalyzing = shouldAnalyze,
+                    errorMessage = null,
+                    isPlaying = false,
+                    progressFraction = 0f,
+                    positionSeconds = 0f,
+                    durationSeconds = estDuration,
+                    waveformPeaks = previewPeaks,
+                    bpm = earlyBpm,
+                    musicalKey = existingRecord.musicalKey,
+                    beatOffsetMs = existingRecord.beatOffsetMs,
+                    hotCues = savedCues,
+                    loopInMs = savedLoop?.inPositionMs,
+                    loopOutMs = savedLoop?.outPositionMs,
+                    activeLoopBeats = null,
+                    isLoopActive = false,
+                    platterAngleDeg = 0f,
+                  )
+                }
+                ensureEngineStarted()
+                earlyBpm?.let { engine.setFxBpm(deckIndex, it * getDeck(deckIndex).pitchRate) }
+              },
             )
           result
             .onSuccess { meta ->
+              if (loadGenerations[deckIndex] != gen) return@onSuccess
               val finalTitle = knownTitle ?: meta.displayName
-              val finalArtist = knownArtist ?: existingRecord.artist.takeIf { it.isNotBlank() } ?: "Local File"
+              val finalArtist = baseArtist
               val trackRecord =
                 repo.ensureTrackRecord(
                   uri = uriStr,
@@ -1002,15 +1048,10 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                   durationMs = (meta.durationSeconds * 1000f).toLong(),
                   artist = finalArtist,
                 )
-              val analysis = meta.analysis
-              val savedBpm = analysis?.bpm ?: trackRecord.bpm
-              val savedKey = analysis?.camelotKey ?: trackRecord.musicalKey
-              val savedOffset = analysis?.beatOffsetMs ?: trackRecord.beatOffsetMs
-              if (analysis != null) {
-                repo.saveAnalysis(uriStr, savedBpm, savedKey, savedOffset)
-              }
-              val savedCues = repo.getHotCues(uriStr)
-              val savedLoop = repo.getSavedLoop(uriStr)
+              if (loadGenerations[deckIndex] != gen) return@onSuccess
+              val savedBpm = trackRecord.bpm ?: existingRecord.bpm
+              val savedKey = trackRecord.musicalKey ?: existingRecord.musicalKey
+              val savedOffset = if (trackRecord.bpm != null) trackRecord.beatOffsetMs else existingRecord.beatOffsetMs
 
               updateDeck(deckIndex) {
                 it.copy(
@@ -1019,11 +1060,12 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                   trackArtist = finalArtist,
                   trackSampleRate = meta.sampleRate,
                   isLoading = false,
-                  isAnalyzing = false,
+                  isAnalyzing = shouldAnalyze,
                   errorMessage = null,
-                  isPlaying = false,
-                  progressFraction = 0f,
-                  positionSeconds = 0f,
+                  // Preserve live playhead/play state if the deck became playable early (~3s).
+                  isPlaying = if (playablePublished) it.isPlaying else false,
+                  progressFraction = if (playablePublished) it.progressFraction else 0f,
+                  positionSeconds = if (playablePublished) it.positionSeconds else 0f,
                   durationSeconds = meta.durationSeconds,
                   waveformPeaks = meta.waveformPeaks,
                   bpm = savedBpm,
@@ -1032,14 +1074,17 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                   hotCues = savedCues,
                   loopInMs = savedLoop?.inPositionMs,
                   loopOutMs = savedLoop?.outPositionMs,
-                  activeLoopBeats = null,
-                  isLoopActive = false,
-                  platterAngleDeg = 0f,
+                  platterAngleDeg = if (playablePublished) it.platterAngleDeg else 0f,
                 )
               }
 
               ensureEngineStarted()
               savedBpm?.let { engine.setFxBpm(deckIndex, it * getDeck(deckIndex).pitchRate) }
+              val tapToPlayable = SystemClock.elapsedRealtime() - tapMs
+              Log.i(
+                "DeckLabTiming",
+                "Deck $deckIndex ready (cache=${meta.fromCache}, playable=${meta.timeToPlayableMs}ms, total=${meta.totalDecodeMs}ms, tap->final=${tapToPlayable}ms)",
+              )
               if (meta.truncated) {
                 val deckLabel = if (deckIndex == NativeAudioEngine.DECK_A) "A" else "B"
                 val mins = (meta.durationSeconds / 60f).toInt()
@@ -1047,8 +1092,39 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                   it.copy(infoBannerMessage = "Deck $deckLabel loaded first $mins min of long mix.")
                 }
               }
+
+              if (shouldAnalyze) {
+                analysisJobs[deckIndex]?.cancel()
+                analysisJobs[deckIndex] =
+                  viewModelScope.launch(Dispatchers.Default) {
+                    val analysisStart = SystemClock.elapsedRealtime()
+                    val analysis = runCatching { engine.analyzeStagingTrack(deckIndex) }.getOrNull()
+                    if (loadGenerations[deckIndex] != gen) return@launch
+                    val analysisMs = SystemClock.elapsedRealtime() - analysisStart
+                    Log.i("DeckLabTiming", "Deck $deckIndex analysis finished in ${analysisMs}ms (ok=${analysis != null})")
+                    if (analysis != null) {
+                      val bpm = analysis.bpm
+                      val key = analysis.camelotKey
+                      val offset = analysis.beatOffsetMs
+                      repo.saveAnalysis(uriStr, bpm, key, offset)
+                      if (loadGenerations[deckIndex] != gen) return@launch
+                      updateDeck(deckIndex) {
+                        it.copy(
+                          isAnalyzing = false,
+                          bpm = bpm ?: it.bpm,
+                          musicalKey = key ?: it.musicalKey,
+                          beatOffsetMs = if (bpm != null) offset else it.beatOffsetMs,
+                        )
+                      }
+                      bpm?.let { engine.setFxBpm(deckIndex, it * getDeck(deckIndex).pitchRate) }
+                    } else {
+                      updateDeck(deckIndex) { it.copy(isAnalyzing = false) }
+                    }
+                  }
+              }
             }
             .onFailure { err ->
+              if (err is CancellationException || loadGenerations[deckIndex] != gen) return@onFailure
               val deckLabel = if (deckIndex == NativeAudioEngine.DECK_A) "A" else "B"
               val reason =
                 when (err) {

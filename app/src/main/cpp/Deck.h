@@ -21,6 +21,12 @@ public:
 
     // Called from control thread only (serialized by AudioEngine::controlMutex_).
     const TrackBuffer* swapTrack(const TrackBuffer* newBuffer) noexcept;
+    void updateTotalFrames(int64_t frames) noexcept {
+        totalFrames_.store(frames > 0 ? frames : 0, std::memory_order_release);
+    }
+    const TrackBuffer* activeBuffer() const noexcept {
+        return activeBuffer_.load(std::memory_order_acquire);
+    }
 
     void setPlaying(bool playing) noexcept;
     void cue() noexcept;

@@ -1,17 +1,61 @@
 package com.example.audio
 
-import androidx.compose.runtime.mutableStateMapOf
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.ShortBuffer
 import java.security.MessageDigest
+import java.util.LinkedHashMap
 import kotlin.math.abs
 import kotlin.math.max
 
-/** Keeps the last few decoded tracks as 16-bit PCM plus 50 peaks/second. */
+/** Keeps the last 6 decoded tracks as 16-bit PCM plus detailed 50 peaks/second waveforms in memory. */
 object TrackCache {
-  private const val KEEP = 6
-  val waves = mutableStateMapOf<String, FloatArray>()
+  const val KEEP = 6
+  private const val MAX_WAVES_IN_MEMORY = 12
+  private const val PEAKS_PER_SECOND = 50
+
+  private val mainHandler: Handler? by lazy {
+    runCatching { Looper.getMainLooper()?.let { Handler(it) } }.getOrNull()
+  }
+
+  private val waveLock = Any()
+  private val waveCache =
+    object : LinkedHashMap<String, FloatArray>(MAX_WAVES_IN_MEMORY, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FloatArray>?): Boolean =
+        size > MAX_WAVES_IN_MEMORY
+    }
+
+  /** Bumped on the main thread whenever a 50Hz waveform entry is published so Canvas recomposes cleanly. */
+  var wavesRevision by mutableIntStateOf(0)
+    private set
+
+  fun putWaveform50Hz(key: String, peaks: FloatArray) {
+    if (peaks.isEmpty()) return
+    synchronized(waveLock) {
+      waveCache[key] = peaks
+    }
+    notifyWavesChanged()
+  }
+
+  fun getWaveform50Hz(key: String?): FloatArray? {
+    if (key.isNullOrEmpty()) return null
+    return synchronized(waveLock) { waveCache[key] }
+  }
+
+  private fun notifyWavesChanged() {
+    val handler = mainHandler
+    if (handler != null && Looper.myLooper() != Looper.getMainLooper()) {
+      handler.post { wavesRevision++ }
+    } else {
+      wavesRevision++
+    }
+  }
 
   private fun base(dir: File, key: String): File {
     val id = MessageDigest.getInstance("MD5").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -28,58 +72,92 @@ object TrackCache {
       val frames = (raf.length() - 4L) / 4L
       onStart(rate, frames)
       val bytes = ByteArray(65536)
+      val shortBuf = ByteBuffer.wrap(bytes).asShortBuffer()
       val floats = FloatArray(32768)
+      val invScale = 1f / 32768f
       var left = frames * 4L
       while (left > 0L) {
         val n = minOf(left, bytes.size.toLong()).toInt()
         raf.readFully(bytes, 0, n)
-        val shorts = ByteBuffer.wrap(bytes, 0, n).asShortBuffer()
-        for (i in 0 until n / 2) floats[i] = shorts.get(i) / 32768f
-        sink(floats, n / 2)
+        val sampleCount = n / 2
+        shortBuf.clear()
+        for (i in 0 until sampleCount) floats[i] = shortBuf.get(i) * invScale
+        sink(floats, sampleCount)
         left -= n
       }
       frames
     }
   }
 
+  /** Helper for pruning the on-disk PCM cache to [keep] most-recently-used files. */
+  fun pruneDiskCache(dir: File, keep: Int = KEEP) {
+    File(dir, "pcm").listFiles { f -> f.extension == "pcm" }
+      ?.sortedByDescending { it.lastModified() }
+      ?.drop(keep)
+      ?.forEach { it.delete() }
+  }
+
   class Writer(private val dir: File, private val key: String) {
-    private val tmp = File(base(dir, key).path + ".tmp")
+    private val baseFile = base(dir, key)
+    private val tmp = File(baseFile.path + ".tmp")
     private var out: java.io.OutputStream? = runCatching { tmp.outputStream().buffered(1 shl 16) }.getOrNull()
     private var bytes = ByteArray(0)
+    private var shortBuf: ShortBuffer? = null
     private val peaks = ArrayList<Float>(16384)
     private var rate = 0
+    private var binTarget = 882
     private var count = 0
     private var peak = 0f
 
     fun add(chunk: FloatArray, floats: Int, sampleRate: Int) {
-      if (rate == 0) {
+      if (rate == 0 && sampleRate > 0) {
         rate = sampleRate
+        binTarget = max(1, rate / PEAKS_PER_SECOND)
         runCatching { out?.write(ByteBuffer.allocate(4).putInt(rate).array()) }
       }
-      if (bytes.size < floats * 2) bytes = ByteArray(floats * 2)
-      val shorts = ByteBuffer.wrap(bytes).asShortBuffer()
+      val neededBytes = floats * 2
+      if (bytes.size < neededBytes) {
+        bytes = ByteArray(neededBytes)
+        shortBuf = ByteBuffer.wrap(bytes).asShortBuffer()
+      }
+      val sb = shortBuf ?: return
       var i = 0
       while (i < floats) {
-        shorts.put(i, (chunk[i] * 32767f).toInt().coerceIn(-32768, 32767).toShort())
-        peak = max(peak, abs(chunk[i]))
-        if (i % 2 == 1 && ++count >= rate / 50) {
+        val sample = chunk[i]
+        sb.put(i, (sample * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+        val a = abs(sample)
+        if (a > peak) peak = a
+        if ((i and 1) == 1 && ++count >= binTarget) {
           peaks.add(peak.coerceIn(0.05f, 1f))
           peak = 0f
           count = 0
         }
         i++
       }
-      runCatching { out?.write(bytes, 0, floats * 2) }.onFailure { abort() }
+      runCatching { out?.write(bytes, 0, neededBytes) }.onFailure { abort() }
+    }
+
+    /** Returns a copy of the 50 peaks/second array accumulated so far (safe for progressive preview). */
+    fun snapshotPeaks(): FloatArray {
+      if (peaks.isEmpty()) return FloatArray(0)
+      return peaks.toFloatArray()
     }
 
     fun commit() {
-      waves[key] = peaks.toFloatArray()
+      if (count > 0) {
+        peaks.add(peak.coerceIn(0.05f, 1f))
+        peak = 0f
+        count = 0
+      }
+      if (peaks.isNotEmpty()) {
+        putWaveform50Hz(key, peaks.toFloatArray())
+      }
       val stream = out ?: return
       out = null
       runCatching {
         stream.close()
-        tmp.renameTo(File(base(dir, key).path + ".pcm"))
-        File(dir, "pcm").listFiles()?.sortedByDescending { it.lastModified() }?.drop(KEEP)?.forEach { it.delete() }
+        tmp.renameTo(File(baseFile.path + ".pcm"))
+        pruneDiskCache(dir, KEEP)
       }
     }
 

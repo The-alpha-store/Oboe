@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -32,11 +33,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.audio.rememberAlbumArt
 import com.example.ui.DeckUiState
 import com.example.ui.theme.ChromeDark
 import com.example.ui.theme.ChromeLight
@@ -380,16 +383,30 @@ fun TurntablePlatter(
           }
         }
     )
-    // Center label info overlay inside the vinyl disc.
+    // Center label info overlay inside the vinyl disc with LruCache-backed album art.
+    val albumArt = rememberAlbumArt(state.trackUri, targetPx = 256)
     Box(
       modifier =
         Modifier.fillMaxSize(0.39f)
           .clip(CircleShape)
-          .background(labelBgBrush)
-          .padding(5.dp),
+          .background(labelBgBrush),
       contentAlignment = Alignment.Center,
     ) {
+      if (albumArt != null) {
+        Image(
+          bitmap = albumArt,
+          contentDescription = state.trackName?.let { "$it album art" },
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+          modifier =
+            Modifier.fillMaxSize()
+              .background(Color(0xB3080A0F)),
+        )
+      }
       Column(
+        modifier = Modifier.padding(5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
       ) {

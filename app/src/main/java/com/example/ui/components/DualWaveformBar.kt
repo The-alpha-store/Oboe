@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.audio.TrackCache
 import com.example.ui.DeckUiState
 import com.example.ui.theme.ControlWell
 import com.example.ui.theme.DeckACyan
@@ -52,6 +53,10 @@ fun DualWaveformBar(
   val curB = rememberUpdatedState(deckB)
   val curSeekA = rememberUpdatedState(onSeekA)
   val curSeekB = rememberUpdatedState(onSeekB)
+  // Subscribe to 50Hz waveform cache updates so newly published high-res peaks render immediately.
+  val waveRev = TrackCache.wavesRevision
+  val highResA = remember(deckA.trackUri, waveRev) { TrackCache.getWaveform50Hz(deckA.trackUri) }
+  val highResB = remember(deckB.trackUri, waveRev) { TrackCache.getWaveform50Hz(deckB.trackUri) }
 
   val topTriPath = remember { Path() }
   val botTriPath = remember { Path() }
@@ -155,7 +160,14 @@ fun DualWaveformBar(
         }
       }
 
-      fun drawDeckLane(deck: DeckUiState, topY: Float, laneH: Float, accent: Color, altAccent: Color) {
+      fun drawDeckLane(
+        deck: DeckUiState,
+        highResPeaks: FloatArray?,
+        topY: Float,
+        laneH: Float,
+        accent: Color,
+        altAccent: Color,
+      ) {
         val midY = topY + laneH / 2f
         val barCount = 112
         val gap = 0.85.dp.toPx()
@@ -209,8 +221,8 @@ fun DualWaveformBar(
           }
         }
 
-        // Spectral frequency-tinted waveform bars matching reference image.
-        val peaks = deck.waveformPeaks
+        // Spectral frequency-tinted waveform bars (50 peaks/sec when cached, 96-bar fallback otherwise).
+        val peaks = if (highResPeaks != null && highResPeaks.isNotEmpty()) highResPeaks else deck.waveformPeaks
         for (i in 0 until barCount) {
           val localFrac = i.toFloat() / (barCount - 1).toFloat()
           val trackFrac = startFrac + localFrac * visibleSpan
@@ -327,8 +339,8 @@ fun DualWaveformBar(
         }
       }
 
-      drawDeckLane(deckA, 0f, halfH, DeckACyan, DeckACyan.copy(alpha = 0.56f))
-      drawDeckLane(deckB, halfH, halfH, DeckBAmber, DeckBAmber.copy(alpha = 0.56f))
+      drawDeckLane(deckA, highResA, 0f, halfH, DeckACyan, DeckACyan.copy(alpha = 0.56f))
+      drawDeckLane(deckB, highResB, halfH, halfH, DeckBAmber, DeckBAmber.copy(alpha = 0.56f))
 
       // Subtle glowing center playhead needle.
       drawRect(

@@ -123,8 +123,9 @@ void AudioEngine::reapRetiredBuffersLocked(bool forceAll) {
     const bool busy = inCallback_.load(std::memory_order_acquire);
     auto it = retiredBuffers_.begin();
     while (it != retiredBuffers_.end()) {
-        // Safe to delete once at least 2 full callbacks have completed after the pointer swap.
-        if (!busy && currentEpoch >= it->retiredAtEpoch + 2) {
+        // Safe to delete once at least 2 full callbacks AND all lock-free analysis readers have completed.
+        const bool analysisIdle = (it->buffer->analysisReaders.load(std::memory_order_acquire) == 0);
+        if (!busy && analysisIdle && currentEpoch >= it->retiredAtEpoch + 2) {
             delete it->buffer;
             it = retiredBuffers_.erase(it);
         } else {
@@ -146,6 +147,7 @@ void AudioEngine::loadTrack(
     auto* newBuffer = new TrackBuffer();
     newBuffer->samples = std::move(pcmStereo);
     newBuffer->frameCount = frameCount;
+    newBuffer->availableFrames.store(frameCount, std::memory_order_release);
     newBuffer->sampleRate = std::max(8000, sampleRate);
 
     std::lock_guard<std::mutex> lock(controlMutex_);
@@ -185,6 +187,7 @@ bool AudioEngine::beginTrackLoad(int32_t deckIndex, int32_t sampleRate, int64_t 
             return false;
         }
         tb->frameCount = frames;
+        tb->availableFrames.store(0, std::memory_order_release);
         tb->sampleRate = stagingSampleRates_[deckIndex];
         pending_[deckIndex] = tb;
     }
@@ -213,27 +216,40 @@ bool AudioEngine::publishTrackLoad(int32_t deckIndex) {
 
 bool AudioEngine::appendTrackChunk(int32_t deckIndex, const float* pcmInterleaved, int32_t floatCount) {
     if (deckIndex < 0 || deckIndex >= kDeckCount || !pcmInterleaved || floatCount <= 0) return false;
-    std::lock_guard<std::mutex> lock(controlMutex_);
-    TrackBuffer* tb = pending_[deckIndex] ? pending_[deckIndex] : live_[deckIndex];
-    if (tb != nullptr) {
-        const size_t room = tb->samples.size() - written_[deckIndex];
-        const size_t n = std::min(room, static_cast<size_t>(floatCount));
-        std::memcpy(tb->samples.data() + written_[deckIndex], pcmInterleaved, n * sizeof(float));
-        written_[deckIndex] += n;
-        return true;
+    TrackBuffer* tb = nullptr;
+    size_t writeOffset = 0;
+    {
+        std::lock_guard<std::mutex> lock(controlMutex_);
+        tb = pending_[deckIndex] ? pending_[deckIndex] : live_[deckIndex];
+        if (tb != nullptr) {
+            writeOffset = written_[deckIndex];
+        } else {
+            auto& buf = stagingSamples_[deckIndex];
+            constexpr size_t kHardLimitSamples = 48000ULL * 60ULL * 12ULL * 2ULL; // 12 min @ 48kHz stereo
+            if (buf.size() + static_cast<size_t>(floatCount) > kHardLimitSamples) {
+                return false;
+            }
+            try {
+                buf.insert(buf.end(), pcmInterleaved, pcmInterleaved + floatCount);
+                return true;
+            } catch (const std::bad_alloc&) {
+                LOGE("appendTrackChunk OOM on deck %d at %zu floats", deckIndex, buf.size());
+                return false;
+            }
+        }
     }
-    auto& buf = stagingSamples_[deckIndex];
-    constexpr size_t kHardLimitSamples = 48000ULL * 60ULL * 12ULL * 2ULL; // 12 min @ 48kHz stereo
-    if (buf.size() + static_cast<size_t>(floatCount) > kHardLimitSamples) {
-        return false;
+    // Progressive preallocated buffer: copy outside controlMutex_ and publish frames atomically.
+    const size_t room = tb->samples.size() - writeOffset;
+    const size_t n = std::min(room, static_cast<size_t>(floatCount));
+    if (n == 0) return false;
+    std::memcpy(tb->samples.data() + writeOffset, pcmInterleaved, n * sizeof(float));
+    const size_t nextWritten = writeOffset + n;
+    {
+        std::lock_guard<std::mutex> lock(controlMutex_);
+        written_[deckIndex] = nextWritten;
     }
-    try {
-        buf.insert(buf.end(), pcmInterleaved, pcmInterleaved + floatCount);
-        return true;
-    } catch (const std::bad_alloc&) {
-        LOGE("appendTrackChunk OOM on deck %d at %zu floats", deckIndex, buf.size());
-        return false;
-    }
+    tb->availableFrames.store(static_cast<int64_t>(nextWritten / 2), std::memory_order_release);
+    return true;
 }
 
 bool AudioEngine::analyzeStagingTrack(
@@ -248,24 +264,39 @@ bool AudioEngine::analyzeStagingTrack(
     outKeyIndex = -1;
     outConfidence = 0.0f;
     if (deckIndex < 0 || deckIndex >= kDeckCount) return false;
+    const TrackBuffer* retained = nullptr;
     const float* data = nullptr;
     int64_t frameCount = 0;
     int32_t rate = 48000;
     {
-        // Safe unlocked: Kotlin serialises loads per deck, so this buffer cannot be replaced.
         std::lock_guard<std::mutex> lock(controlMutex_);
-        TrackBuffer* tb = pending_[deckIndex] ? pending_[deckIndex] : live_[deckIndex];
+        const TrackBuffer* tb = pending_[deckIndex] ? pending_[deckIndex] : live_[deckIndex];
+        if (tb == nullptr) {
+            tb = decks_[deckIndex].activeBuffer();
+        }
         if (tb != nullptr) {
+            tb->analysisReaders.fetch_add(1, std::memory_order_acq_rel);
+            retained = tb;
             data = tb->samples.data();
-            frameCount = static_cast<int64_t>(written_[deckIndex] / 2);
+            frameCount = std::min<int64_t>(tb->frameCount, tb->availableFrames.load(std::memory_order_acquire));
+            rate = tb->sampleRate;
         } else {
             data = stagingSamples_[deckIndex].data();
             frameCount = static_cast<int64_t>(stagingSamples_[deckIndex].size() / 2);
+            rate = stagingSampleRates_[deckIndex];
         }
-        rate = stagingSampleRates_[deckIndex];
     }
-    if (frameCount <= 0) return false;
+    if (frameCount <= 0 || data == nullptr) {
+        if (retained != nullptr) {
+            retained->analysisReaders.fetch_sub(1, std::memory_order_acq_rel);
+        }
+        return false;
+    }
+    // Runs completely outside controlMutex_; retained->analysisReaders prevents premature deletion.
     const AnalysisResult res = analyzeTrackPcm(data, frameCount, rate);
+    if (retained != nullptr) {
+        retained->analysisReaders.fetch_sub(1, std::memory_order_acq_rel);
+    }
     outBpm = res.bpm;
     outBeatOffsetMs = res.beatOffsetMs;
     outKeyIndex = res.keyIndex;
@@ -277,10 +308,21 @@ int64_t AudioEngine::finishTrackLoad(int32_t deckIndex) {
     if (deckIndex < 0 || deckIndex >= kDeckCount) return 0;
     std::lock_guard<std::mutex> lock(controlMutex_);
     if (pending_[deckIndex] != nullptr || live_[deckIndex] != nullptr) {
-        publishLocked(deckIndex);
-        const int64_t total = live_[deckIndex]->frameCount;
+        TrackBuffer* tb = pending_[deckIndex] ? pending_[deckIndex] : live_[deckIndex];
+        const int64_t actualFrames = std::min<int64_t>(
+            static_cast<int64_t>(tb->samples.size() / 2),
+            static_cast<int64_t>(written_[deckIndex] / 2)
+        );
+        tb->frameCount = actualFrames;
+        tb->availableFrames.store(actualFrames, std::memory_order_release);
+        if (pending_[deckIndex] != nullptr) {
+            publishLocked(deckIndex);
+        } else {
+            // Already playing live — update final duration/length atomically without interrupting playback.
+            decks_[deckIndex].updateTotalFrames(actualFrames);
+        }
         live_[deckIndex] = nullptr;
-        return total;
+        return actualFrames;
     }
     auto& buf = stagingSamples_[deckIndex];
     const int64_t frameCount = static_cast<int64_t>(buf.size() / 2);
@@ -292,6 +334,7 @@ int64_t AudioEngine::finishTrackLoad(int32_t deckIndex) {
     newBuffer->samples = std::move(buf);
     std::vector<float>().swap(buf);
     newBuffer->frameCount = frameCount;
+    newBuffer->availableFrames.store(frameCount, std::memory_order_release);
     newBuffer->sampleRate = stagingSampleRates_[deckIndex];
 
     reapRetiredBuffersLocked(/*forceAll=*/false);
@@ -313,6 +356,7 @@ void AudioEngine::cancelTrackLoad(int32_t deckIndex) {
     delete pending_[deckIndex];
     pending_[deckIndex] = nullptr;
     live_[deckIndex] = nullptr;
+    written_[deckIndex] = 0;
 }
 
 void AudioEngine::unloadTrack(int32_t deckIndex) {
@@ -474,6 +518,7 @@ void AudioEngine::loadSample(
     auto* newBuffer = new TrackBuffer();
     newBuffer->samples = std::move(pcmStereo);
     newBuffer->frameCount = frameCount;
+    newBuffer->availableFrames.store(frameCount, std::memory_order_release);
     newBuffer->sampleRate = std::max(8000, sampleRate);
 
     std::lock_guard<std::mutex> lock(controlMutex_);

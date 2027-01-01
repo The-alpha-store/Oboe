@@ -37,13 +37,16 @@ const TrackBuffer* Deck::swapTrack(const TrackBuffer* newBuffer) noexcept {
 
 void Deck::setPlaying(bool playing) noexcept {
     const TrackBuffer* buf = activeBuffer_.load(std::memory_order_acquire);
-    if (buf == nullptr || buf->frameCount <= 1) {
+    const int64_t avail = (buf != nullptr)
+        ? std::min<int64_t>(buf->frameCount, buf->availableFrames.load(std::memory_order_acquire))
+        : 0;
+    if (buf == nullptr || avail <= 1) {
         playing_.store(false, std::memory_order_release);
         return;
     }
     if (playing) {
         const double pos = playheadFrames_.load(std::memory_order_relaxed);
-        if (pos >= static_cast<double>(buf->frameCount - 1)) {
+        if (pos >= static_cast<double>(avail - 1)) {
             playheadFrames_.store(0.0, std::memory_order_relaxed);
             ghostPlayheadFrames_.store(0.0, std::memory_order_relaxed);
             resetFiltersFlag_.store(true, std::memory_order_release);
@@ -67,10 +70,18 @@ void Deck::cue() noexcept {
 }
 
 void Deck::seekFraction(float fraction) noexcept {
-    const int64_t frames = totalFrames_.load(std::memory_order_acquire);
-    if (frames <= 1) return;
+    const TrackBuffer* buf = activeBuffer_.load(std::memory_order_acquire);
+    const int64_t total = totalFrames_.load(std::memory_order_acquire);
+    if (total <= 1) return;
+    const int64_t avail = (buf != nullptr)
+        ? std::min<int64_t>(total, buf->availableFrames.load(std::memory_order_acquire))
+        : total;
+    if (avail <= 1) return;
     const float clamped = std::clamp(fraction, 0.0f, 1.0f);
-    const double target = static_cast<double>(clamped) * static_cast<double>(frames - 1);
+    const double target = std::min(
+        static_cast<double>(clamped) * static_cast<double>(total - 1),
+        static_cast<double>(avail - 1)
+    );
     playheadFrames_.store(target, std::memory_order_release);
     if (!slipActive_.load(std::memory_order_acquire)) {
         ghostPlayheadFrames_.store(target, std::memory_order_release);
@@ -79,11 +90,16 @@ void Deck::seekFraction(float fraction) noexcept {
 }
 
 void Deck::seekPositionMs(double positionMs) noexcept {
-    const int64_t frames = totalFrames_.load(std::memory_order_acquire);
-    if (frames <= 1) return;
+    const TrackBuffer* buf = activeBuffer_.load(std::memory_order_acquire);
+    const int64_t total = totalFrames_.load(std::memory_order_acquire);
+    if (total <= 1) return;
+    const int64_t avail = (buf != nullptr)
+        ? std::min<int64_t>(total, buf->availableFrames.load(std::memory_order_acquire))
+        : total;
+    if (avail <= 1) return;
     const int32_t sr = std::max(8000, trackSampleRate_.load(std::memory_order_acquire));
     const double targetFrame = (std::max(0.0, positionMs) / 1000.0) * static_cast<double>(sr);
-    const double clamped = std::clamp(targetFrame, 0.0, static_cast<double>(frames - 1));
+    const double clamped = std::clamp(targetFrame, 0.0, static_cast<double>(avail - 1));
     playheadFrames_.store(clamped, std::memory_order_release);
     if (!slipActive_.load(std::memory_order_acquire)) {
         ghostPlayheadFrames_.store(clamped, std::memory_order_release);
@@ -92,12 +108,17 @@ void Deck::seekPositionMs(double positionMs) noexcept {
 }
 
 void Deck::nudgeMs(double deltaMs) noexcept {
-    const int64_t frames = totalFrames_.load(std::memory_order_acquire);
-    if (frames <= 1) return;
+    const TrackBuffer* buf = activeBuffer_.load(std::memory_order_acquire);
+    const int64_t total = totalFrames_.load(std::memory_order_acquire);
+    if (total <= 1) return;
+    const int64_t avail = (buf != nullptr)
+        ? std::min<int64_t>(total, buf->availableFrames.load(std::memory_order_acquire))
+        : total;
+    if (avail <= 1) return;
     const int32_t sr = std::max(8000, trackSampleRate_.load(std::memory_order_acquire));
     const double current = playheadFrames_.load(std::memory_order_relaxed);
     const double deltaFrames = (deltaMs / 1000.0) * static_cast<double>(sr);
-    const double clamped = std::clamp(current + deltaFrames, 0.0, static_cast<double>(frames - 1));
+    const double clamped = std::clamp(current + deltaFrames, 0.0, static_cast<double>(avail - 1));
     playheadFrames_.store(clamped, std::memory_order_release);
     if (!slipActive_.load(std::memory_order_acquire)) {
         ghostPlayheadFrames_.store(clamped, std::memory_order_release);
@@ -398,7 +419,11 @@ void Deck::processAdd(
     }
 
     // Drain FX wet tail naturally when deck is paused or stopped.
-    if (buffer == nullptr || !isPlaying || buffer->frameCount <= 1) {
+    const int64_t available = (buffer != nullptr)
+        ? std::min<int64_t>(buffer->frameCount, buffer->availableFrames.load(std::memory_order_acquire))
+        : 0;
+    const bool stillDecoding = (buffer != nullptr && available < buffer->frameCount);
+    if (buffer == nullptr || !isPlaying || available <= 1) {
         smoothedGain_ = targetGain;
         smoothedVolume_ = targetVol;
         smoothedRate_ = targetRate;
@@ -442,7 +467,7 @@ void Deck::processAdd(
     }
 
     const float* pcm = buffer->samples.data();
-    const int64_t maxIndex = buffer->frameCount - 1;
+    const int64_t maxIndex = available - 1;
     const double srRatio = static_cast<double>(buffer->sampleRate) / static_cast<double>(sr);
 
     const bool loopActive = loopEnabled_.load(std::memory_order_acquire);
@@ -495,7 +520,9 @@ void Deck::processAdd(
 
         if (pos >= static_cast<double>(maxIndex)) {
             pos = static_cast<double>(maxIndex);
-            playing_.store(false, std::memory_order_release);
+            if (!stillDecoding) {
+                playing_.store(false, std::memory_order_release);
+            }
             break;
         }
 

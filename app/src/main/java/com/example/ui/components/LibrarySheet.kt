@@ -16,6 +16,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,9 +72,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import com.example.audio.rememberAlbumArt
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -685,10 +688,36 @@ private fun LibraryTrackRow(
       ),
     modifier = Modifier.fillMaxWidth(),
   ) {
+    val albumArt = rememberAlbumArt(track.uri, targetPx = 128)
     Row(
-      modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+      modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      Box(
+        modifier =
+          Modifier.size(36.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(DeckSurface)
+            .border(1.dp, HairlineBorder, RoundedCornerShape(6.dp)),
+        contentAlignment = Alignment.Center,
+      ) {
+        if (albumArt != null) {
+          Image(
+            bitmap = albumArt,
+            contentDescription = "${track.title} album art",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+          )
+        } else {
+          Icon(
+            imageVector = Icons.Filled.LibraryMusic,
+            contentDescription = null,
+            tint = TextMuted,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+      Spacer(modifier = Modifier.width(10.dp))
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text = track.title,
