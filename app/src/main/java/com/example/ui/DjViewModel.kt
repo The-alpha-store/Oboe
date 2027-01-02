@@ -40,9 +40,11 @@ import com.example.gl.Deck3DSnapshot
 import com.example.gl.Stage3DState
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -162,6 +164,12 @@ data class DeckUiState(
   val eq10Bands: List<Float> = Eq10Preset.FLAT.gainsDb,
   val eq10Preset: Eq10Preset = Eq10Preset.FLAT,
   val pitchBendDelta: Float = 0f,
+  // Stage 3: Vinyl Scratch state driven from C++ engine telemetry
+  val scratchActionMode: Int = NativeAudioEngine.SCRATCH_NONE,
+  val isScratching: Boolean = false,
+  val isOuterRingNudging: Boolean = false,
+  val isScratchHeldSilent: Boolean = false,
+  val touchToSoundMs: Float? = null,
 ) {
   val isLoaded: Boolean get() = trackName != null
   val effectiveBpm: Float? get() = bpm?.let { it * pitchRate }
@@ -227,7 +235,12 @@ data class DeckUiState(
       eq10Enabled == other.eq10Enabled &&
       eq10Bands == other.eq10Bands &&
       eq10Preset == other.eq10Preset &&
-      pitchBendDelta == other.pitchBendDelta
+      pitchBendDelta == other.pitchBendDelta &&
+      scratchActionMode == other.scratchActionMode &&
+      isScratching == other.isScratching &&
+      isOuterRingNudging == other.isOuterRingNudging &&
+      isScratchHeldSilent == other.isScratchHeldSilent &&
+      touchToSoundMs == other.touchToSoundMs
   }
 
   override fun hashCode(): Int {
@@ -743,6 +756,12 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 snapB.isPlaying ||
                 current.deckA.isPlaying ||
                 current.deckB.isPlaying ||
+                snapA.scratchActionMode != 0 ||
+                snapB.scratchActionMode != 0 ||
+                current.deckA.scratchActionMode != 0 ||
+                current.deckB.scratchActionMode != 0 ||
+                current.deckA.isScratching ||
+                current.deckB.isScratching ||
                 snapA.slipDiverged ||
                 snapB.slipDiverged ||
                 current.deckA.slipDiverged ||
@@ -771,8 +790,6 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 val peakDecay = 0.80f
                 val rmsDecay = 0.76f
                 val holdDecay = 0.945f
-                val dAngleA = if (snapA.isPlaying && !isSeekingA) 200f * state.deckA.pitchRate * dtSec else 0f
-                val dAngleB = if (snapB.isPlaying && !isSeekingB) 200f * state.deckB.pitchRate * dtSec else 0f
 
                 fun decay(live: Float, prev: Float, coeff: Float): Float =
                   max(live, prev * coeff).let { if (it < 0.002f) 0f else it }
@@ -799,20 +816,29 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 val nextMidRms = decay(bands.midRms, state.midRms, 0.74f)
                 val nextHighRms = decay(bands.highRms, state.highRms, 0.76f)
 
-                val nextAngleA = (state.deckA.platterAngleDeg + dAngleA) % 360f
-                val nextAngleB = (state.deckB.platterAngleDeg + dAngleB) % 360f
-                val nextProgA = if (isSeekingA) state.deckA.progressFraction else snapA.progressFraction
-                val nextPosA = if (isSeekingA) state.deckA.positionSeconds else snapA.positionSeconds
+                // Artwork angle comes straight from C++ audio playhead so visuals never drift from sound.
+                val nextAngleA = if (state.deckA.isLoaded) snapA.platterAngleDeg else 0f
+                val nextAngleB = if (state.deckB.isLoaded) snapB.platterAngleDeg else 0f
+                val nextProgA = snapA.progressFraction
+                val nextPosA = snapA.positionSeconds
                 val nextDurA = if (snapA.durationSeconds > 0f) snapA.durationSeconds else state.deckA.durationSeconds
-                val nextProgB = if (isSeekingB) state.deckB.progressFraction else snapB.progressFraction
-                val nextPosB = if (isSeekingB) state.deckB.positionSeconds else snapB.positionSeconds
+                val nextProgB = snapB.progressFraction
+                val nextPosB = snapB.positionSeconds
                 val nextDurB = if (snapB.durationSeconds > 0f) snapB.durationSeconds else state.deckB.durationSeconds
+                val nextLatA = snapA.touchToSoundMs.takeIf { it >= 0f } ?: state.deckA.touchToSoundMs
+                val nextLatB = snapB.touchToSoundMs.takeIf { it >= 0f } ?: state.deckB.touchToSoundMs
 
                 val changed =
                   state.deckA.isPlaying != snapA.isPlaying ||
                     state.deckB.isPlaying != snapB.isPlaying ||
                     state.deckA.slipDiverged != snapA.slipDiverged ||
                     state.deckB.slipDiverged != snapB.slipDiverged ||
+                    state.deckA.scratchActionMode != snapA.scratchActionMode ||
+                    state.deckB.scratchActionMode != snapB.scratchActionMode ||
+                    state.deckA.isScratchHeldSilent != snapA.scratchHeldSilent ||
+                    state.deckB.isScratchHeldSilent != snapB.scratchHeldSilent ||
+                    state.deckA.touchToSoundMs != nextLatA ||
+                    state.deckB.touchToSoundMs != nextLatB ||
                     state.activeSamplerMask != samplerMask ||
                     kotlin.math.abs(nextAngleA - state.deckA.platterAngleDeg) > 0.01f ||
                     kotlin.math.abs(nextAngleB - state.deckB.platterAngleDeg) > 0.01f ||
@@ -844,6 +870,9 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                       platterAngleDeg = nextAngleA,
                       ghostProgressFraction = snapA.ghostProgressFraction,
                       slipDiverged = snapA.slipDiverged,
+                      scratchActionMode = snapA.scratchActionMode,
+                      isScratchHeldSilent = snapA.scratchHeldSilent,
+                      touchToSoundMs = nextLatA,
                     )
                   val nextB =
                     state.deckB.copy(
@@ -860,6 +889,9 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                       platterAngleDeg = nextAngleB,
                       ghostProgressFraction = snapB.ghostProgressFraction,
                       slipDiverged = snapB.slipDiverged,
+                      scratchActionMode = snapB.scratchActionMode,
+                      isScratchHeldSilent = snapB.scratchHeldSilent,
+                      touchToSoundMs = nextLatB,
                     )
                   state.copy(
                     deckA = nextA,
@@ -1292,18 +1324,21 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
       viewModelScope.launch {
         val engine = audioEngine
         val repo = getRepository()
-        val existingRecord = repo.ensureTrackRecord(
-          uri = uriStr,
-          title = knownTitle ?: "Loading…",
-          durationMs = 0L,
-          artist = knownArtist ?: "Local File",
-        )
-        if (loadGenerations[deckIndex] != gen) return@launch
-        val savedCues = repo.getHotCues(uriStr)
-        val savedLoop = repo.getSavedLoop(uriStr)
-        if (loadGenerations[deckIndex] != gen) return@launch
-        val baseArtist = knownArtist ?: existingRecord.artist.takeIf { it.isNotBlank() } ?: "Local File"
-        val shouldAnalyze = existingRecord.lastAnalyzedAt == null && engine?.isNativeAvailable == true
+        // Kick off Room metadata queries concurrently so codec startup is never delayed by SQLite I/O.
+        val metaRef = AtomicReference<Triple<TrackEntity, List<HotCueEntity>, LoopEntity?>?>(null)
+        val metaDeferred =
+          async(Dispatchers.IO) {
+            val rec =
+              repo.ensureTrackRecord(
+                uri = uriStr,
+                title = knownTitle ?: "Loading…",
+                durationMs = 0L,
+                artist = knownArtist ?: "Local File",
+              )
+            val cues = repo.getHotCues(uriStr)
+            val loop = repo.getSavedLoop(uriStr)
+            Triple(rec, cues, loop).also { metaRef.set(it) }
+          }
 
         if (engine != null && engine.isNativeAvailable) {
           var playablePublished = false
@@ -1317,16 +1352,22 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
               onPlayable = { name, sampleRate, estDuration, previewPeaks ->
                 if (loadGenerations[deckIndex] != gen) return@decodeToNative
                 playablePublished = true
+                val metaNow = metaRef.get()
+                val rec = metaNow?.first
+                val earlyCues = metaNow?.second ?: emptyList()
+                val earlyLoop = metaNow?.third
                 val titleNow = knownTitle ?: name
-                val earlyBpm = existingRecord.bpm
+                val earlyArtist = knownArtist ?: rec?.artist?.takeIf { it.isNotBlank() } ?: "Local File"
+                val earlyBpm = rec?.bpm
+                val earlyAnalyze = rec?.lastAnalyzedAt == null
                 updateDeck(deckIndex) {
                   it.copy(
                     trackUri = uriStr,
                     trackName = titleNow,
-                    trackArtist = baseArtist,
+                    trackArtist = earlyArtist,
                     trackSampleRate = sampleRate,
                     isLoading = false,
-                    isAnalyzing = shouldAnalyze,
+                    isAnalyzing = earlyAnalyze,
                     errorMessage = null,
                     isPlaying = false,
                     progressFraction = 0f,
@@ -1334,17 +1375,17 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                     durationSeconds = estDuration,
                     waveformPeaks = previewPeaks,
                     bpm = earlyBpm,
-                    musicalKey = existingRecord.musicalKey,
-                    beatOffsetMs = existingRecord.beatOffsetMs,
-                    energy = existingRecord.energy,
-                    introEndMs = existingRecord.introEndMs,
-                    outroStartMs = existingRecord.outroStartMs,
-                    genre = existingRecord.genre,
-                    bpmUserEdited = existingRecord.bpmUserEdited,
-                    keyUserEdited = existingRecord.keyUserEdited,
-                    hotCues = savedCues,
-                    loopInMs = savedLoop?.inPositionMs,
-                    loopOutMs = savedLoop?.outPositionMs,
+                    musicalKey = rec?.musicalKey,
+                    beatOffsetMs = rec?.beatOffsetMs ?: 0L,
+                    energy = rec?.energy,
+                    introEndMs = rec?.introEndMs,
+                    outroStartMs = rec?.outroStartMs,
+                    genre = rec?.genre,
+                    bpmUserEdited = rec?.bpmUserEdited ?: false,
+                    keyUserEdited = rec?.keyUserEdited ?: false,
+                    hotCues = earlyCues,
+                    loopInMs = earlyLoop?.inPositionMs,
+                    loopOutMs = earlyLoop?.outPositionMs,
                     activeLoopBeats = null,
                     isLoopActive = false,
                     platterAngleDeg = 0f,
@@ -1354,6 +1395,11 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 earlyBpm?.let { engine.setFxBpm(deckIndex, it * getDeck(deckIndex).pitchRate) }
               },
             )
+          val (existingRecord, savedCues, savedLoop) = metaDeferred.await()
+          if (loadGenerations[deckIndex] != gen) return@launch
+          val baseArtist = knownArtist ?: existingRecord.artist.takeIf { it.isNotBlank() } ?: "Local File"
+          val shouldAnalyze = existingRecord.lastAnalyzedAt == null
+
           result
             .onSuccess { meta ->
               if (loadGenerations[deckIndex] != gen) return@onSuccess
@@ -1389,6 +1435,12 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                   bpm = savedBpm,
                   musicalKey = savedKey,
                   beatOffsetMs = savedOffset,
+                  energy = trackRecord.energy ?: existingRecord.energy,
+                  introEndMs = trackRecord.introEndMs ?: existingRecord.introEndMs,
+                  outroStartMs = trackRecord.outroStartMs ?: existingRecord.outroStartMs,
+                  genre = trackRecord.genre ?: existingRecord.genre,
+                  bpmUserEdited = trackRecord.bpmUserEdited || existingRecord.bpmUserEdited,
+                  keyUserEdited = trackRecord.keyUserEdited || existingRecord.keyUserEdited,
                   hotCues = savedCues,
                   loopInMs = savedLoop?.inPositionMs,
                   loopOutMs = savedLoop?.outPositionMs,
@@ -1469,6 +1521,8 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else {
           // Graceful fallback when native library is unavailable (e.g. unit tests)
+          val (existingRecord, savedCues, savedLoop) = metaDeferred.await()
+          if (loadGenerations[deckIndex] != gen) return@launch
           val result = AudioDecoder.decode(ctx, uri)
           result
             .onSuccess { decoded ->
@@ -1542,59 +1596,99 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
       }
   }
 
-  // ---- Platter Scratch / Scrub ----
+  // ---- Platter Scratch / Outer-Ring Nudge / Patterns (Stage 3) ----
 
-  fun onScratchStart(deckIndex: Int) {
+  private var lastScratchEventNsA = 0L
+  private var lastScratchEventNsB = 0L
+
+  fun onScratchStart(deckIndex: Int, eventUptimeNs: Long = 0L) {
     val deck = getDeck(deckIndex)
     if (!deck.isLoaded) return
+    val stampNs = if (eventUptimeNs > 0L) eventUptimeNs else System.nanoTime()
     if (deckIndex == NativeAudioEngine.DECK_A) {
       isSeekingA = true
       scratchWasPlayingA = deck.isPlaying
+      lastScratchEventNsA = stampNs
     } else {
       isSeekingB = true
       scratchWasPlayingB = deck.isPlaying
+      lastScratchEventNsB = stampNs
     }
-    if (deck.isPlaying) {
-      if (deck.slipEnabled) {
-        audioEngine?.setSlipScratching(deckIndex, true)
-      }
-      audioEngine?.setPlaying(deckIndex, false)
-    } else if (deck.slipEnabled) {
-      audioEngine?.setSlipScratching(deckIndex, true)
-    }
+    audioEngine?.setScratchActive(deckIndex, true, eventUptimeNs)
+    updateDeck(deckIndex) { it.copy(isScratching = true, isScratchHeldSilent = true, scratchActionMode = NativeAudioEngine.SCRATCH_NONE) }
   }
 
+  /**
+   * Velocity-driven vinyl scratch (positive = forward, negative = reverse, 0 = held silent).
+   * Rate 1.0 corresponds to 33 1/3 RPM (200 deg/sec).
+   */
+  fun onScratchVelocity(deckIndex: Int, rate: Float, eventUptimeNs: Long = 0L) {
+    val deck = getDeck(deckIndex)
+    if (!deck.isLoaded) return
+    audioEngine?.setScratchVelocity(deckIndex, rate, eventUptimeNs)
+  }
+
+  /**
+   * Backwards-compatible wrapper used by the 3D view; derives vinyl velocity from angular delta.
+   */
   fun onScratchRotateDegrees(deckIndex: Int, deltaDegrees: Float) {
     val deck = getDeck(deckIndex)
     if (!deck.isLoaded) return
-    // One full 360-degree revolution equals 1.8 seconds of vinyl (classic 33 1/3 RPM feel).
-    val deltaSec = (deltaDegrees / 360f) * 1.8f
-    val dur = deck.durationSeconds.coerceAtLeast(0.1f)
-    val nextPosSec = (deck.positionSeconds + deltaSec).coerceIn(0f, dur)
-    val nextFrac = (nextPosSec / dur).coerceIn(0f, 1f)
-    audioEngine?.seekPositionMs(deckIndex, nextPosSec * 1000.0)
-    updateDeck(deckIndex) {
-      it.copy(
-        positionSeconds = nextPosSec,
-        progressFraction = nextFrac,
-        platterAngleDeg = (it.platterAngleDeg + deltaDegrees) % 360f,
-      )
+    val nowNs = System.nanoTime()
+    val prevNs = if (deckIndex == NativeAudioEngine.DECK_A) lastScratchEventNsA else lastScratchEventNsB
+    val dtSec = ((nowNs - prevNs).coerceIn(4_000_000L, 120_000_000L)) / 1_000_000_000.0
+    if (deckIndex == NativeAudioEngine.DECK_A) lastScratchEventNsA = nowNs else lastScratchEventNsB = nowNs
+    val rate = ((deltaDegrees / dtSec) / 200.0).toFloat().coerceIn(-6f, 6f)
+    audioEngine?.setScratchVelocity(deckIndex, rate, android.os.SystemClock.uptimeMillis() * 1_000_000L)
+  }
+
+  fun onScratchEnd(deckIndex: Int, eventUptimeNs: Long = 0L) {
+    if (deckIndex == NativeAudioEngine.DECK_A) {
+      isSeekingA = false
+      scratchWasPlayingA = false
+    } else {
+      isSeekingB = false
+      scratchWasPlayingB = false
+    }
+    audioEngine?.setScratchActive(deckIndex, false, eventUptimeNs)
+    val measured = getDeck(deckIndex).touchToSoundMs
+    if (measured != null) {
+      Log.d("DeckLabTiming", "Deck ${if (deckIndex == 0) "A" else "B"} scratch touch->sound=${"%.2f".format(measured)}ms")
+    }
+    updateDeck(deckIndex) { it.copy(isScratching = false, isScratchHeldSilent = false) }
+  }
+
+  fun onOuterRingNudge(deckIndex: Int, rateDelta: Float) {
+    val deck = getDeck(deckIndex)
+    if (!deck.isLoaded) return
+    val clamped = rateDelta.coerceIn(-0.12f, 0.12f)
+    audioEngine?.setOuterRingNudge(deckIndex, clamped)
+    val active = kotlin.math.abs(clamped) > 0.002f
+    if (deck.isOuterRingNudging != active) {
+      updateDeck(deckIndex) { it.copy(isOuterRingNudging = active) }
     }
   }
 
-  fun onScratchEnd(deckIndex: Int) {
-    val resume =
-      if (deckIndex == NativeAudioEngine.DECK_A) {
-        isSeekingA = false
-        scratchWasPlayingA.also { scratchWasPlayingA = false }
-      } else {
-        isSeekingB = false
-        scratchWasPlayingB.also { scratchWasPlayingB = false }
-      }
-    audioEngine?.setSlipScratching(deckIndex, false)
-    if (resume) {
-      audioEngine?.setPlaying(deckIndex, true)
-    }
+  fun triggerBackspin(deckIndex: Int) {
+    val deck = getDeck(deckIndex)
+    if (!deck.isLoaded) return
+    audioEngine?.triggerBackspin(deckIndex)
+    updateDeck(deckIndex) { it.copy(scratchActionMode = NativeAudioEngine.SCRATCH_BACKSPIN) }
+  }
+
+  fun triggerBrake(deckIndex: Int) {
+    val deck = getDeck(deckIndex)
+    if (!deck.isLoaded) return
+    audioEngine?.triggerBrake(deckIndex)
+  }
+
+  fun toggleScratchPattern(deckIndex: Int, mode: Int) {
+    val deck = getDeck(deckIndex)
+    if (!deck.isLoaded) return
+    val bpm = deck.effectiveBpm ?: deck.bpm ?: return // Never invent a fake BPM
+    val nextMode = if (deck.scratchActionMode == mode) NativeAudioEngine.SCRATCH_NONE else mode
+    audioEngine?.setScratchPattern(deckIndex, nextMode, bpm)
+    updateDeck(deckIndex) { it.copy(scratchActionMode = nextMode) }
   }
 
   fun nudgeDeck(deckIndex: Int, deltaMs: Double) {
@@ -2028,7 +2122,8 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     if (padIndex !in 0..7) return
     val ctx = context.applicationContext
     viewModelScope.launch(Dispatchers.IO) {
-      val result = AudioDecoder.decode(ctx, uri)
+      // Cap one-shot sampler pads at 30s so selecting a long mix never allocates ~230 MB on the JVM heap.
+      val result = AudioDecoder.decode(ctx, uri, maxDurationSeconds = 30)
       result
         .onSuccess { decoded ->
           val samplerDir = File(ctx.filesDir, "sampler").apply { mkdirs() }
@@ -2072,7 +2167,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     saved.forEach { entity ->
       val file = File(entity.localFilePath)
       if (file.exists() && file.length() > 0L) {
-        val decoded = AudioDecoder.decode(appContext, Uri.fromFile(file)).getOrNull()
+        val decoded = AudioDecoder.decode(appContext, Uri.fromFile(file), maxDurationSeconds = 30).getOrNull()
         if (decoded != null) {
           engine.loadSample(entity.padIndex, decoded.pcmStereo, decoded.frameCount, decoded.sampleRate)
         }

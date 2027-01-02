@@ -312,10 +312,11 @@ Java_com_example_audio_NativeAudioEngine_nativeGetDeckTelemetry(
     jfloatArray outArray
 ) {
     auto* engine = fromHandle(handle);
-    if (!engine || !outArray || env->GetArrayLength(outArray) < 10) return;
+    const jsize arrLen = env->GetArrayLength(outArray);
+    if (!engine || !outArray || arrLen < 10) return;
 
     const decklab::DeckTelemetry t = engine->getDeckTelemetry(deckIndex);
-    jfloat data[10] = {
+    jfloat data[14] = {
         t.progressFraction,
         t.positionSeconds,
         t.durationSeconds,
@@ -325,9 +326,13 @@ Java_com_example_audio_NativeAudioEngine_nativeGetDeckTelemetry(
         t.rmsL,
         t.rmsR,
         t.ghostProgressFraction,
-        t.slipDiverged
+        t.slipDiverged,
+        t.platterAngleDeg,
+        t.touchToSoundMs,
+        t.scratchActionMode,
+        t.scratchHeldSilent
     };
-    env->SetFloatArrayRegion(outArray, 0, 10, data);
+    env->SetFloatArrayRegion(outArray, 0, arrLen >= 14 ? 14 : 10, data);
 }
 
 JNIEXPORT void JNICALL
@@ -673,6 +678,56 @@ Java_com_example_audio_NativeAudioEngine_nativeSetSlipHotCueHeld(
 ) {
     auto* engine = fromHandle(handle);
     if (engine) engine->setSlipHotCueHeld(deckIndex, held == JNI_TRUE, targetMs);
+}
+
+// ---- Stage 3: Vinyl Scratch Engine ----
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeSetScratchActive(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint deckIndex, jboolean active, jlong eventUptimeNs
+) {
+    auto* engine = fromHandle(handle);
+    if (engine) engine->setScratchActive(deckIndex, active == JNI_TRUE, static_cast<int64_t>(eventUptimeNs));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeSetScratchVelocity(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint deckIndex, jfloat rate, jlong eventUptimeNs
+) {
+    auto* engine = fromHandle(handle);
+    if (engine) engine->setScratchVelocity(deckIndex, rate, static_cast<int64_t>(eventUptimeNs));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeSetOuterRingNudge(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint deckIndex, jfloat rateDelta
+) {
+    auto* engine = fromHandle(handle);
+    if (engine) engine->setOuterRingNudge(deckIndex, rateDelta);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeTriggerBackspin(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint deckIndex
+) {
+    auto* engine = fromHandle(handle);
+    if (engine) engine->triggerBackspin(deckIndex);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeTriggerBrake(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint deckIndex
+) {
+    auto* engine = fromHandle(handle);
+    if (engine) engine->triggerBrake(deckIndex);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_NativeAudioEngine_nativeSetScratchPattern(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint deckIndex, jint mode, jfloat bpm
+) {
+    auto* engine = fromHandle(handle);
+    if (engine) engine->setScratchPattern(deckIndex, mode, bpm);
 }
 
 // ---- Phase 4B: One-Shot Polyphonic Sampler ----

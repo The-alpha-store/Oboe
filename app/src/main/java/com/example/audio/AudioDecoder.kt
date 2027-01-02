@@ -190,6 +190,8 @@ object AudioDecoder {
                       MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                     )
                     inputDone = true
+                  } else if (sampleSize == 0) {
+                    extractor.advance()
                   } else {
                     val pts = extractor.sampleTime.coerceAtLeast(0L)
                     codec.queueInputBuffer(inIndex, 0, sampleSize, pts, 0)
@@ -350,7 +352,11 @@ object AudioDecoder {
 
   private val deckLocks = arrayOf(Mutex(), Mutex())
 
-  suspend fun decode(context: Context, uri: Uri): Result<DecodedTrack> =
+  suspend fun decode(
+    context: Context,
+    uri: Uri,
+    maxDurationSeconds: Int = 720,
+  ): Result<DecodedTrack> =
     withContext(Dispatchers.IO) {
       runCatching {
         val displayName = resolveDisplayName(context, uri)
@@ -413,6 +419,8 @@ object AudioDecoder {
                     MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                   )
                   inputDone = true
+                } else if (sampleSize == 0) {
+                  extractor.advance()
                 } else {
                   val pts = extractor.sampleTime.coerceAtLeast(0L)
                   codec.queueInputBuffer(inIndex, 0, sampleSize, pts, 0)
@@ -452,11 +460,16 @@ object AudioDecoder {
 
                   if (floatCount > 0) {
                     val chunkFrames = floatCount / 2L
-                    if (totalFrames + chunkFrames <= MAX_OUTPUT_FRAMES) {
+                    val maxFramesForCall =
+                      min(
+                        MAX_OUTPUT_FRAMES,
+                        maxDurationSeconds.coerceAtLeast(1).toLong() * max(8000, sampleRate).toLong(),
+                      )
+                    if (totalFrames + chunkFrames <= maxFramesForCall) {
                       chunks.add(scratch.data.copyOf(floatCount))
                       totalFrames += chunkFrames
                     } else {
-                      val remainingFrames = (MAX_OUTPUT_FRAMES - totalFrames).toInt()
+                      val remainingFrames = (maxFramesForCall - totalFrames).toInt()
                       if (remainingFrames > 0) {
                         chunks.add(scratch.data.copyOf(remainingFrames * 2))
                         totalFrames += remainingFrames
@@ -532,7 +545,7 @@ object AudioDecoder {
    * (including external_primary / SD card volumes), and file:// URIs on Android 8–16+.
    * Creates a fresh MediaExtractor per fallback attempt so failed bindings never poison the next try.
    */
-  private fun openExtractorDataSource(
+  internal fun openExtractorDataSource(
     context: Context,
     uri: Uri,
   ): Triple<MediaExtractor, AssetFileDescriptor?, ParcelFileDescriptor?> {
@@ -798,8 +811,12 @@ object AudioDecoder {
     }
   }
 
-  private fun estimate(durationUs: Long, sampleRate: Int): Long =
-    if (durationUs > 0L) min(MAX_OUTPUT_FRAMES, durationUs * sampleRate / 1_000_000L) else 0L
+  private fun estimate(durationUs: Long, sampleRate: Int): Long {
+    if (durationUs <= 0L) return 0L
+    // Add 2% headroom to absorb VBR duration under-reporting without reallocating in C++.
+    val est = ((durationUs / 1_000_000.0) * sampleRate.coerceAtLeast(8000) * 1.02).toLong()
+    return est.coerceIn(0L, MAX_OUTPUT_FRAMES)
+  }
 
   /**
    * Converts a decoded MediaCodec output buffer into interleaved stereo floats inside [scratch]

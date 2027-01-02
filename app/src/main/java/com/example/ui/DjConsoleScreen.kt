@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -371,13 +372,22 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
         }
       } else {
         // Main 3-column hardware console: [Deck A Turntable] | [Center Mixer] | [Deck B Turntable]
-        Row(
+        BoxWithConstraints(
           modifier =
             Modifier.fillMaxSize()
-              .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalAlignment = Alignment.CenterVertically,
+              .padding(start = 5.dp, end = 5.dp, bottom = 4.dp),
         ) {
+          val mixerWidth =
+            when {
+              maxWidth < 760.dp -> 134.dp
+              maxWidth < 880.dp -> 144.dp
+              else -> 156.dp
+            }
+          Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
           DeckPanel(
             state = uiState.deckA,
             accentColor = DeckACyan,
@@ -422,6 +432,22 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             onSeekFraction = { frac -> viewModel.onSeekCommit(NativeAudioEngine.DECK_A, frac) },
             onEditBpmClick = { editMetaDeckIndex = NativeAudioEngine.DECK_A },
             onToggleKeyLock = { viewModel.toggleKeyLock(NativeAudioEngine.DECK_A) },
+            onScratchStartTimed = { ts -> viewModel.onScratchStart(NativeAudioEngine.DECK_A, ts) },
+            onScratchVelocity = { rate, ts -> viewModel.onScratchVelocity(NativeAudioEngine.DECK_A, rate, ts) },
+            onScratchEndTimed = { ts -> viewModel.onScratchEnd(NativeAudioEngine.DECK_A, ts) },
+            onOuterRingNudge = { delta -> viewModel.onOuterRingNudge(NativeAudioEngine.DECK_A, delta) },
+            onTriggerBackspin = {
+              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+              viewModel.triggerBackspin(NativeAudioEngine.DECK_A)
+            },
+            onTriggerBrake = {
+              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+              viewModel.triggerBrake(NativeAudioEngine.DECK_A)
+            },
+            onToggleScratchPattern = { mode ->
+              haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              viewModel.toggleScratchPattern(NativeAudioEngine.DECK_A, mode)
+            },
             modifier = Modifier.weight(1f).fillMaxHeight(),
           )
 
@@ -429,6 +455,7 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             deckA = uiState.deckA,
             deckB = uiState.deckB,
             crossfader = uiState.crossfader,
+            masterVolume = uiState.masterVolume,
             onGainA = { next ->
               val prev = uiState.deckA.gain
               viewModel.setGain(NativeAudioEngine.DECK_A, next)
@@ -481,6 +508,7 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
               hapticCenterSnap(prev, next)
             },
             onVolumeB = { viewModel.setVolume(NativeAudioEngine.DECK_B, it) },
+            onMasterVolume = viewModel::setMasterVolume,
             onCrossfaderChange = { next ->
               val prev = uiState.crossfader
               viewModel.setCrossfader(next)
@@ -516,7 +544,7 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             },
             onAutoFade = viewModel::triggerAutoFade,
             onCycleAutoFadeDuration = viewModel::cycleAutoFadeDuration,
-            modifier = Modifier.width(126.dp).fillMaxHeight(),
+            modifier = Modifier.width(mixerWidth).fillMaxHeight(),
           )
 
           DeckPanel(
@@ -563,8 +591,25 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             onSeekFraction = { frac -> viewModel.onSeekCommit(NativeAudioEngine.DECK_B, frac) },
             onEditBpmClick = { editMetaDeckIndex = NativeAudioEngine.DECK_B },
             onToggleKeyLock = { viewModel.toggleKeyLock(NativeAudioEngine.DECK_B) },
+            onScratchStartTimed = { ts -> viewModel.onScratchStart(NativeAudioEngine.DECK_B, ts) },
+            onScratchVelocity = { rate, ts -> viewModel.onScratchVelocity(NativeAudioEngine.DECK_B, rate, ts) },
+            onScratchEndTimed = { ts -> viewModel.onScratchEnd(NativeAudioEngine.DECK_B, ts) },
+            onOuterRingNudge = { delta -> viewModel.onOuterRingNudge(NativeAudioEngine.DECK_B, delta) },
+            onTriggerBackspin = {
+              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+              viewModel.triggerBackspin(NativeAudioEngine.DECK_B)
+            },
+            onTriggerBrake = {
+              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+              viewModel.triggerBrake(NativeAudioEngine.DECK_B)
+            },
+            onToggleScratchPattern = { mode ->
+              haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              viewModel.toggleScratchPattern(NativeAudioEngine.DECK_B, mode)
+            },
             modifier = Modifier.weight(1f).fillMaxHeight(),
           )
+          }
         }
       }
       }
@@ -602,8 +647,8 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
           maxLines = 2,
           modifier = Modifier.weight(1f, fill = false),
         )
-        IconButton(onClick = viewModel::dismissInfoBanner, modifier = Modifier.size(32.dp)) {
-          Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(14.dp))
+        IconButton(onClick = viewModel::dismissInfoBanner) {
+          Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(16.dp))
         }
       }
     }

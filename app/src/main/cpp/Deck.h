@@ -63,6 +63,22 @@ public:
     void setSlipScratching(bool active) noexcept;
     void setSlipHotCueHeld(bool held, double targetMs) noexcept;
 
+    // Vinyl Scratch Engine (Stage 3, lock-free atomics).
+    // Action modes: 0=None, 1=Backspin, 2=Brake, 3=Baby, 4=Chirp, 5=Transformer.
+    static constexpr int32_t kScratchNone = 0;
+    static constexpr int32_t kScratchBackspin = 1;
+    static constexpr int32_t kScratchBrake = 2;
+    static constexpr int32_t kScratchBaby = 3;
+    static constexpr int32_t kScratchChirp = 4;
+    static constexpr int32_t kScratchTransformer = 5;
+
+    void setScratchActive(bool active, int64_t eventUptimeNs) noexcept;
+    void setScratchVelocity(float rate, int64_t eventUptimeNs) noexcept;
+    void setOuterRingNudge(float rateDelta) noexcept;
+    void triggerBackspin() noexcept;
+    void triggerBrake() noexcept;
+    void setScratchPattern(int32_t mode, float bpm) noexcept;
+
     // Key Lock / Master Tempo hook (wired to TimeStretcher interface).
     void setKeyLock(bool enabled) noexcept;
     bool isKeyLockAvailable() const noexcept { return timeStretcher_.isAvailable(); }
@@ -87,6 +103,7 @@ private:
     void updateDspIfNeeded(float sampleRate) noexcept;
     void beginSlipIfNeeded() noexcept;
     void tryExitSlipAndSnap() noexcept;
+    static int64_t monotonicNowNs() noexcept;
 
     // Lock-free track buffer pointer (written on control thread, read on audio thread).
     std::atomic<const TrackBuffer*> activeBuffer_{nullptr};
@@ -106,6 +123,22 @@ private:
     std::atomic<bool> slipLoopActive_{false};
     std::atomic<bool> slipWasPlayingBeforeAction_{false};
     std::atomic<double> ghostPlayheadFrames_{0.0};
+
+    // Vinyl Scratch state (lock-free atomics).
+    std::atomic<bool> scratchActive_{false};
+    std::atomic<float> scratchTargetVelocity_{0.0f};
+    std::atomic<bool> scratchWasPlaying_{false};
+    std::atomic<bool> scratchReleaseRampActive_{false};
+    std::atomic<bool> scratchDeclickFlag_{false};
+    std::atomic<bool> scratchHeldSilent_{false};
+    std::atomic<float> outerRingNudge_{0.0f};
+    std::atomic<int32_t> scratchActionMode_{kScratchNone};
+    std::atomic<bool> scratchActionResetFlag_{false};
+    std::atomic<float> scratchPatternBpm_{0.0f};
+    std::atomic<bool> actionWasPlaying_{false};
+    // Touch-to-sound latency measurement (monotonic nanoseconds).
+    std::atomic<int64_t> pendingTouchNs_{0};
+    std::atomic<float> lastTouchToSoundMs_{-1.0f};
 
     // Tape Stop state.
     std::atomic<bool> tapeStopActive_{false};
@@ -148,9 +181,22 @@ private:
     float smoothedGain_ = 1.0f;
     float smoothedVolume_ = 0.85f;
     float smoothedRate_ = 1.0f;
+    float smoothedScratchVel_ = 0.0f;
+    float scratchGateGain_ = 1.0f;
+    float scratchDeclickGain_ = 1.0f;
+    int32_t scratchDeclickSamplesLeft_ = 0;
+    float smoothedNudge_ = 0.0f;
     float smoothedCrossfaderGain_ = 0.70710678f;
     float tapeStopMult_ = 1.0f;
     bool prevTapeStopActive_ = false;
+    float actionElapsedSec_ = 0.0f;
+    float brakeStartRate_ = 1.0f;
+    double patternBeatPhase_ = 0.0;
+    double patternOriginFrames_ = 0.0;
+    float releaseTargetRate_ = 1.0f;
+    bool releaseRampStarted_ = false;
+    float releaseRampElapsedSec_ = 0.0f;
+    float releaseStartRate_ = 0.0f;
 
     float cachedSampleRate_ = 0.0f;
     float cachedLowDb_ = 0.0f;

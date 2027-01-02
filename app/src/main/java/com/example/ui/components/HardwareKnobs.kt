@@ -119,6 +119,7 @@ fun RotaryKnob(
   modifier: Modifier = Modifier,
   size: Dp = 32.dp,
   bipolar: Boolean = false,
+  interactive: Boolean = true,
 ) {
   val currentValue = rememberUpdatedState(value)
   val currentCallback = rememberUpdatedState(onValueChange)
@@ -127,54 +128,61 @@ fun RotaryKnob(
   val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
   val norm = ((value - valueRange.start) / span).coerceIn(0f, 1f)
 
+  val dragModifier =
+    if (interactive) {
+      Modifier.pointerInput(valueRange) {
+        var lastTapMs = 0L
+        awaitEachGesture {
+          val down = awaitFirstDown(requireUnconsumed = false)
+          down.consume()
+          val downTime = System.currentTimeMillis()
+          var lastY = down.position.y
+          var movedTotal = 0f
+          isDragging = true
+          try {
+            while (true) {
+              val event = awaitPointerEvent()
+              val change = event.changes.firstOrNull { it.id == down.id } ?: break
+              if (!change.pressed) {
+                change.consume()
+                if (movedTotal < 10f) {
+                  if (downTime - lastTapMs <= 280L) {
+                    currentCallback.value(currentDefault.value)
+                    lastTapMs = 0L
+                  } else {
+                    lastTapMs = downTime
+                  }
+                } else {
+                  lastTapMs = 0L
+                }
+                break
+              }
+              val dy = change.position.y - lastY
+              if (kotlin.math.abs(dy) > 0.01f) {
+                lastY = change.position.y
+                movedTotal += kotlin.math.abs(dy)
+                change.consume()
+                val sensitivity = span / 115f
+                val next = (currentValue.value - dy * sensitivity)
+                  .coerceIn(valueRange.start, valueRange.endInclusive)
+                currentCallback.value(next)
+              }
+            }
+          } finally {
+            isDragging = false
+          }
+        }
+      }
+    } else {
+      Modifier
+    }
+
   Box(
     modifier =
       modifier
         .size(size)
         .testTag(testTag)
-        .pointerInput(valueRange) {
-          var lastTapMs = 0L
-          awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            down.consume()
-            val downTime = System.currentTimeMillis()
-            var lastY = down.position.y
-            var movedTotal = 0f
-            isDragging = true
-            try {
-              while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) {
-                  change.consume()
-                  if (movedTotal < 10f) {
-                    if (downTime - lastTapMs <= 280L) {
-                      currentCallback.value(currentDefault.value)
-                      lastTapMs = 0L
-                    } else {
-                      lastTapMs = downTime
-                    }
-                  } else {
-                    lastTapMs = 0L
-                  }
-                  break
-                }
-                val dy = change.position.y - lastY
-                if (kotlin.math.abs(dy) > 0.01f) {
-                  lastY = change.position.y
-                  movedTotal += kotlin.math.abs(dy)
-                  change.consume()
-                  val sensitivity = span / 115f
-                  val next = (currentValue.value - dy * sensitivity)
-                    .coerceIn(valueRange.start, valueRange.endInclusive)
-                  currentCallback.value(next)
-                }
-              }
-            } finally {
-              isDragging = false
-            }
-          }
-        },
+        .then(dragModifier),
     contentAlignment = Alignment.Center,
   ) {
     val domeColors = remember { listOf(Color(0xFF4A5568), Color(0xFF1F2530), Color(0xFF0D1117)) }
@@ -714,10 +722,61 @@ fun KnobColumn(
   testTag: String,
   knobSize: Dp = 28.dp,
   bipolar: Boolean = false,
+  modifier: Modifier = Modifier,
 ) {
+  val currentValue = rememberUpdatedState(value)
+  val currentCallback = rememberUpdatedState(onValueChange)
+  val currentDefault = rememberUpdatedState(defaultValue)
+  val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+
   Column(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .pointerInput(valueRange) {
+          var lastTapMs = 0L
+          awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            val downTime = System.currentTimeMillis()
+            var lastY = down.position.y
+            var movedTotal = 0f
+            try {
+              while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) {
+                  change.consume()
+                  if (movedTotal < 10f) {
+                    if (downTime - lastTapMs <= 280L) {
+                      currentCallback.value(currentDefault.value)
+                      lastTapMs = 0L
+                    } else {
+                      lastTapMs = downTime
+                    }
+                  } else {
+                    lastTapMs = 0L
+                  }
+                  break
+                }
+                val dy = change.position.y - lastY
+                if (kotlin.math.abs(dy) > 0.01f) {
+                  lastY = change.position.y
+                  movedTotal += kotlin.math.abs(dy)
+                  change.consume()
+                  val sensitivity = span / 115f
+                  val next = (currentValue.value - dy * sensitivity)
+                    .coerceIn(valueRange.start, valueRange.endInclusive)
+                  currentCallback.value(next)
+                }
+              }
+            } finally {
+              // No extra state needed.
+            }
+          }
+        },
     horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(1.dp),
+    verticalArrangement = Arrangement.Center,
   ) {
     RotaryKnob(
       value = value,
@@ -727,11 +786,12 @@ fun KnobColumn(
       accentColor = accentColor,
       size = knobSize,
       bipolar = bipolar,
+      interactive = false,
       testTag = testTag,
     )
     Text(
       text = label,
-      style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp, lineHeight = 9.sp, letterSpacing = 0.4.sp),
+      style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.8.sp, lineHeight = 8.sp, letterSpacing = 0.35.sp),
       color = TextMuted,
       maxLines = 1,
       overflow = TextOverflow.Clip,

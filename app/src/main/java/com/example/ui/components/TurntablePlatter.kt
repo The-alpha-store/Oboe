@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -49,8 +50,10 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
@@ -69,15 +72,18 @@ fun TurntablePlatter(
   onScratchStart: () -> Unit,
   onScratchRotateDegrees: (Float) -> Unit,
   onScratchEnd: () -> Unit,
+  onScratchStartTimed: (Long) -> Unit = { onScratchStart() },
+  onScratchVelocity: (Float, Long) -> Unit = { _, _ -> },
+  onScratchEndTimed: (Long) -> Unit = { onScratchEnd() },
+  onOuterRingNudge: (Float) -> Unit = {},
   testTag: String,
   modifier: Modifier = Modifier,
 ) {
-  val currentStart = rememberUpdatedState(onScratchStart)
-  val currentRotate = rememberUpdatedState(onScratchRotateDegrees)
-  val currentEnd = rememberUpdatedState(onScratchEnd)
+  val currentStartTimed = rememberUpdatedState(onScratchStartTimed)
+  val currentVelocity = rememberUpdatedState(onScratchVelocity)
+  val currentEndTimed = rememberUpdatedState(onScratchEndTimed)
+  val currentNudge = rememberUpdatedState(onOuterRingNudge)
   val isLoaded = rememberUpdatedState(state.isLoaded)
-
-  val albumArt = rememberAlbumArt(state.trackUri, targetPx = 512)
 
   val strobeCos = remember {
     FloatArray(72) { i -> cos((i.toDouble() / 72.0) * 2.0 * PI).toFloat() }
@@ -86,6 +92,7 @@ fun TurntablePlatter(
     FloatArray(72) { i -> sin((i.toDouble() / 72.0) * 2.0 * PI).toFloat() }
   }
   val armPath = remember { Path() }
+  val albumArt = rememberAlbumArt(state.trackUri, targetPx = 512)
 
   Box(
     modifier =
@@ -99,11 +106,39 @@ fun TurntablePlatter(
             down.consume()
             val cx = size.width / 2f
             val cy = size.height / 2f
+            val outerR = minOf(size.width, size.height) * 0.49f
+            val dist = hypot(down.position.x - cx, down.position.y - cy)
+            val isOuterRing = dist >= outerR * 0.78f
+
             var prevAngleRad = atan2((down.position.y - cy).toDouble(), (down.position.x - cx).toDouble())
-            currentStart.value()
+            var prevUptimeMs = down.uptimeMillis
+            var emaVelRate = 0f
+            var sentZero = false
+
+            if (isOuterRing) {
+              currentNudge.value(0f)
+            } else {
+              currentStartTimed.value(down.uptimeMillis * 1_000_000L)
+              currentVelocity.value(0f, down.uptimeMillis * 1_000_000L)
+              sentZero = true
+            }
+
             try {
               while (true) {
-                val event = awaitPointerEvent()
+                val event = withTimeoutOrNull(32L) { awaitPointerEvent() }
+                if (event == null) {
+                  // Finger is held still on the platter: silence inner disc or zero outer-ring nudge cleanly.
+                  if (!sentZero) {
+                    emaVelRate = 0f
+                    sentZero = true
+                    if (isOuterRing) {
+                      currentNudge.value(0f)
+                    } else {
+                      currentVelocity.value(0f, SystemClock.uptimeMillis() * 1_000_000L)
+                    }
+                  }
+                  continue
+                }
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                 if (!change.pressed) {
                   change.consume()
@@ -115,12 +150,32 @@ fun TurntablePlatter(
                 if (delta > PI) delta -= 2.0 * PI
                 if (delta < -PI) delta += 2.0 * PI
                 prevAngleRad = curAngleRad
-                if (kotlin.math.abs(delta) > 0.0005) {
-                  currentRotate.value((delta * 180.0 / PI).toFloat())
+
+                val curUptimeMs = change.uptimeMillis
+                val dtSec = ((curUptimeMs - prevUptimeMs).coerceIn(4L, 120L)) / 1000.0
+                prevUptimeMs = curUptimeMs
+                val deltaDeg = (delta * 180.0 / PI).toFloat()
+
+                // 33 1/3 RPM standard vinyl speed = 200 deg/sec -> rate 1.0.
+                val rawRate = (deltaDeg / dtSec.toFloat()) / 200f
+                emaVelRate = if (sentZero) rawRate else (emaVelRate * 0.45f + rawRate * 0.55f)
+                sentZero = abs(emaVelRate) < 0.02f
+
+                if (isOuterRing) {
+                  // Outer ring nudges tempo gently without stopping or silencing playback.
+                  val nudge = (emaVelRate * 0.06f).coerceIn(-0.12f, 0.12f)
+                  currentNudge.value(nudge)
+                } else {
+                  val clampedRate = if (sentZero) 0f else emaVelRate.coerceIn(-6f, 6f)
+                  currentVelocity.value(clampedRate, curUptimeMs * 1_000_000L)
                 }
               }
             } finally {
-              currentEnd.value()
+              if (isOuterRing) {
+                currentNudge.value(0f)
+              } else {
+                currentEndTimed.value(SystemClock.uptimeMillis() * 1_000_000L)
+              }
             }
           }
         },
@@ -196,42 +251,61 @@ fun TurntablePlatter(
             val sweep = state.progressFraction.coerceIn(0f, 1f) * 360f
             val ledTopLeft = Offset(cx - ledR, cy - ledR)
             val ledSize = Size(ledR * 2f, ledR * 2f)
-            val sweepAngle = if (state.isLoaded) sweep else 360f
-            drawArc(
-              color = accentColor.copy(alpha = 0.42f),
-              startAngle = -90f,
-              sweepAngle = sweepAngle,
-              useCenter = false,
-              topLeft = ledTopLeft,
-              size = ledSize,
-              style = Stroke(width = 5.6.dp.toPx(), cap = StrokeCap.Round),
-            )
-            drawArc(
-              color = accentColor,
-              startAngle = -90f,
-              sweepAngle = sweepAngle,
-              useCenter = false,
-              topLeft = ledTopLeft,
-              size = ledSize,
-              style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
-            )
-            drawArc(
-              color = Color.White.copy(alpha = 0.72f),
-              startAngle = -90f,
-              sweepAngle = sweepAngle,
-              useCenter = false,
-              topLeft = ledTopLeft,
-              size = ledSize,
-              style = Stroke(width = 0.85.dp.toPx(), cap = StrokeCap.Round),
-            )
+            if (state.isLoaded) {
+              drawArc(
+                color = accentColor.copy(alpha = 0.42f),
+                startAngle = -90f,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = ledTopLeft,
+                size = ledSize,
+                style = Stroke(width = 5.6.dp.toPx(), cap = StrokeCap.Round),
+              )
+              drawArc(
+                color = accentColor,
+                startAngle = -90f,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = ledTopLeft,
+                size = ledSize,
+                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+              )
+              drawArc(
+                color = Color.White.copy(alpha = 0.72f),
+                startAngle = -90f,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = ledTopLeft,
+                size = ledSize,
+                style = Stroke(width = 0.85.dp.toPx(), cap = StrokeCap.Round),
+              )
+            } else {
+              drawArc(
+                color = accentColor.copy(alpha = 0.28f),
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = ledTopLeft,
+                size = ledSize,
+                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
+              )
+            }
 
             rotate(degrees = state.platterAngleDeg, pivot = center) {
               drawCircle(brush = strobeBrush, radius = strobeR + 3.dp.toPx(), center = center)
+              if (state.isOuterRingNudging) {
+                drawCircle(
+                  color = accentColor.copy(alpha = 0.65f),
+                  radius = strobeR + 1.5.dp.toPx(),
+                  center = center,
+                  style = Stroke(width = 3.2.dp.toPx()),
+                )
+              }
               val majorR0 = strobeR - 2.3.dp.toPx()
               val majorR1 = strobeR + 2.dp.toPx()
               val minorR0 = strobeR - 1.4.dp.toPx()
               val minorR1 = strobeR + 1.1.dp.toPx()
-              val majorColor = ChromeLight.copy(alpha = 0.86f)
+              val majorColor = if (state.isOuterRingNudging) accentColor else ChromeLight.copy(alpha = 0.86f)
               val minorColor = ChromeDark.copy(alpha = 0.62f)
               val majorW = 1.6.dp.toPx()
               val minorW = 0.95.dp.toPx()
@@ -254,10 +328,10 @@ fun TurntablePlatter(
         }
     ) {}
 
-    // 2. Full-platter spinning album art disc (fills ~83% of the entire platter!)
+    // 2. Full-platter spinning album art disc (fills ~85.5% of the entire platter)
     Box(
       modifier =
-        Modifier.fillMaxSize(0.835f)
+        Modifier.fillMaxSize(0.855f)
           .graphicsLayer { rotationZ = state.platterAngleDeg }
           .clip(CircleShape)
           .background(Color(0xFF0A0D12)),
@@ -329,17 +403,26 @@ fun TurntablePlatter(
     }
 
     // 3. Compact non-rotating center readout badge (smaller so album art dominates the platter)
-    val badgeSizeFraction = if (albumArt != null) 0.285f else 0.355f
+    val badgeSizeFraction = if (albumArt != null) 0.27f else 0.355f
     Box(
       modifier =
         Modifier.fillMaxSize(badgeSizeFraction)
           .clip(CircleShape)
           .background(
             Brush.radialGradient(
-              colors = listOf(Color(0xE8161C26), Color(0xF00B0E14))
+              colors = listOf(Color(0xEC141A24), Color(0xF2090C12))
             )
           )
-          .border(1.4.dp, accentColor.copy(alpha = if (state.isLoaded) 0.88f else 0.38f), CircleShape),
+          .border(
+            width = if (state.isScratching) 2.0.dp else 1.4.dp,
+            color = when {
+              state.isScratchHeldSilent -> Color(0xFFFF8C1A)
+              state.isScratching -> accentColor
+              state.isLoaded -> accentColor.copy(alpha = 0.9f)
+              else -> accentColor.copy(alpha = 0.38f)
+            },
+            shape = CircleShape,
+          ),
       contentAlignment = Alignment.Center,
     ) {
       Column(
@@ -350,7 +433,7 @@ fun TurntablePlatter(
         if (!state.isLoaded) {
           Text(
             text = state.label,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
             color = accentColor,
           )
           Text(
@@ -363,7 +446,7 @@ fun TurntablePlatter(
           if (albumArt == null) {
             Text(
               text = state.trackName ?: "DECK ${state.label}",
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.2.sp, lineHeight = 8.5.sp),
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.4.sp, lineHeight = 8.6.sp),
               color = TextPrimary,
               maxLines = 2,
               overflow = TextOverflow.Ellipsis,
@@ -372,7 +455,7 @@ fun TurntablePlatter(
           }
           Text(
             text = formatTimecode(state.positionSeconds),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.2.sp, lineHeight = 9.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.4.sp, lineHeight = 9.2.sp),
             color = accentColor,
             maxLines = 1,
           )
@@ -381,15 +464,15 @@ fun TurntablePlatter(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Text(
-              text = state.effectiveBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "--.-",
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp),
+              text = state.effectiveBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "--",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.4.sp),
               color = TextSecondary,
               maxLines = 1,
             )
             if (state.musicalKey != null) {
               Text(
                 text = state.musicalKey,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.4.sp),
                 color = accentColor,
                 maxLines = 1,
               )

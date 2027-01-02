@@ -35,6 +35,10 @@ data class NativeDeckSnapshot(
   val rmsR: Float = 0f,
   val ghostProgressFraction: Float = 0f,
   val slipDiverged: Boolean = false,
+  val platterAngleDeg: Float = 0f,
+  val touchToSoundMs: Float = -1f,
+  val scratchActionMode: Int = 0,
+  val scratchHeldSilent: Boolean = false,
 )
 
 data class MasterMeterSnapshot(
@@ -64,7 +68,7 @@ data class RecordingTelemetry(
  */
 class NativeAudioEngine {
   private var nativeHandle: Long = 0L
-  private val deckTelemetryScratch = FloatArray(10)
+  private val deckTelemetryScratch = FloatArray(14)
   private val masterPeakScratch = FloatArray(2)
   private val masterMeterScratch = FloatArray(4)
   private val energyBandScratch = FloatArray(5)
@@ -293,6 +297,32 @@ class NativeAudioEngine {
     if (nativeHandle != 0L) nativeSetSlipHotCueHeld(nativeHandle, deckIndex, held, targetMs.coerceAtLeast(0.0))
   }
 
+  // ---- Stage 3: Vinyl Scratch Engine ----
+
+  fun setScratchActive(deckIndex: Int, active: Boolean, eventUptimeNs: Long = 0L) {
+    if (nativeHandle != 0L) nativeSetScratchActive(nativeHandle, deckIndex, active, eventUptimeNs)
+  }
+
+  fun setScratchVelocity(deckIndex: Int, rate: Float, eventUptimeNs: Long = 0L) {
+    if (nativeHandle != 0L) nativeSetScratchVelocity(nativeHandle, deckIndex, rate.coerceIn(-6f, 6f), eventUptimeNs)
+  }
+
+  fun setOuterRingNudge(deckIndex: Int, rateDelta: Float) {
+    if (nativeHandle != 0L) nativeSetOuterRingNudge(nativeHandle, deckIndex, rateDelta.coerceIn(-0.12f, 0.12f))
+  }
+
+  fun triggerBackspin(deckIndex: Int) {
+    if (nativeHandle != 0L) nativeTriggerBackspin(nativeHandle, deckIndex)
+  }
+
+  fun triggerBrake(deckIndex: Int) {
+    if (nativeHandle != 0L) nativeTriggerBrake(nativeHandle, deckIndex)
+  }
+
+  fun setScratchPattern(deckIndex: Int, mode: Int, bpm: Float) {
+    if (nativeHandle != 0L) nativeSetScratchPattern(nativeHandle, deckIndex, mode, bpm)
+  }
+
   // ---- Phase 4B: One-Shot Polyphonic Sampler ----
 
   fun loadSample(padIndex: Int, pcmStereo: FloatArray, frameCount: Long, sampleRate: Int) {
@@ -426,6 +456,10 @@ class NativeAudioEngine {
       rmsR = deckTelemetryScratch[7],
       ghostProgressFraction = deckTelemetryScratch[8],
       slipDiverged = deckTelemetryScratch[9] > 0.5f,
+      platterAngleDeg = deckTelemetryScratch[10],
+      touchToSoundMs = deckTelemetryScratch[11],
+      scratchActionMode = deckTelemetryScratch[12].toInt(),
+      scratchHeldSilent = deckTelemetryScratch[13] > 0.5f,
     )
   }
 
@@ -527,6 +561,12 @@ class NativeAudioEngine {
   private external fun nativeSetSlipEnabled(handle: Long, deckIndex: Int, enabled: Boolean)
   private external fun nativeSetSlipScratching(handle: Long, deckIndex: Int, active: Boolean)
   private external fun nativeSetSlipHotCueHeld(handle: Long, deckIndex: Int, held: Boolean, targetMs: Double)
+  private external fun nativeSetScratchActive(handle: Long, deckIndex: Int, active: Boolean, eventUptimeNs: Long)
+  private external fun nativeSetScratchVelocity(handle: Long, deckIndex: Int, rate: Float, eventUptimeNs: Long)
+  private external fun nativeSetOuterRingNudge(handle: Long, deckIndex: Int, rateDelta: Float)
+  private external fun nativeTriggerBackspin(handle: Long, deckIndex: Int)
+  private external fun nativeTriggerBrake(handle: Long, deckIndex: Int)
+  private external fun nativeSetScratchPattern(handle: Long, deckIndex: Int, mode: Int, bpm: Float)
   private external fun nativeLoadSample(
     handle: Long,
     padIndex: Int,
@@ -580,6 +620,13 @@ class NativeAudioEngine {
   companion object {
     const val DECK_A = 0
     const val DECK_B = 1
+
+    const val SCRATCH_NONE = 0
+    const val SCRATCH_BACKSPIN = 1
+    const val SCRATCH_BRAKE = 2
+    const val SCRATCH_BABY = 3
+    const val SCRATCH_CHIRP = 4
+    const val SCRATCH_TRANSFORMER = 5
 
     private val libraryLoaded: Boolean =
       try {

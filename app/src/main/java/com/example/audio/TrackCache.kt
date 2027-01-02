@@ -109,11 +109,17 @@ object TrackCache {
     private var count = 0
     private var peak = 0f
 
+    private val headerBytes = ByteArray(4)
+
     fun add(chunk: FloatArray, floats: Int, sampleRate: Int) {
       if (rate == 0 && sampleRate > 0) {
         rate = sampleRate
         binTarget = max(1, rate / PEAKS_PER_SECOND)
-        runCatching { out?.write(ByteBuffer.allocate(4).putInt(rate).array()) }
+        headerBytes[0] = ((rate ushr 24) and 0xFF).toByte()
+        headerBytes[1] = ((rate ushr 16) and 0xFF).toByte()
+        headerBytes[2] = ((rate ushr 8) and 0xFF).toByte()
+        headerBytes[3] = (rate and 0xFF).toByte()
+        runCatching { out?.write(headerBytes, 0, 4) }
       }
       val neededBytes = floats * 2
       if (bytes.size < neededBytes) {
@@ -156,7 +162,11 @@ object TrackCache {
       out = null
       runCatching {
         stream.close()
-        tmp.renameTo(File(baseFile.path + ".pcm"))
+        val target = File(baseFile.path + ".pcm")
+        if (!tmp.renameTo(target)) {
+          if (target.exists()) target.delete()
+          tmp.renameTo(target)
+        }
         pruneDiskCache(dir, KEEP)
       }
     }

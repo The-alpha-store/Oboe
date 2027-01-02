@@ -94,17 +94,16 @@ fun TopConsoleBar(
           bottomColor = Color(0xFF0E1218),
         )
         .border(0.8.dp, HairlineBorder)
-        .padding(horizontal = 8.dp, vertical = 4.dp),
+        .padding(horizontal = 6.dp, vertical = 3.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    // Left cluster: Procedural DeckLab logo + 100% OFFLINE badge + Master Volume bar
+    // Left cluster: Procedural DeckLab logo + 100% OFFLINE badge + Master Volume bar (40dp tall touch target)
     Row(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      // Glowing procedural mini vinyl logo mark matching reference.
-      Canvas(modifier = Modifier.size(30.dp)) {
+      Canvas(modifier = Modifier.size(28.dp)) {
         val c = Offset(size.width / 2f, size.height / 2f)
         val r = size.minDimension / 2f
         drawCircle(
@@ -122,7 +121,7 @@ fun TopConsoleBar(
       Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Text(
           text = "DeckLab",
-          style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, lineHeight = 14.sp),
+          style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp, lineHeight = 14.sp),
           color = TextPrimary,
           maxLines = 1,
         )
@@ -134,53 +133,36 @@ fun TopConsoleBar(
               .padding(horizontal = 4.dp, vertical = 1.dp)
         ) {
           Text(
-            text = if (uiState.areKeysHarmonic) "HARMONIC" else "100% OFFLINE",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, lineHeight = 7.5.sp, letterSpacing = 0.4.sp),
+            text = if (uiState.areKeysHarmonic) "HARMONIC" else "OFFLINE",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp, lineHeight = 7.2.sp, letterSpacing = 0.4.sp),
             color = if (uiState.areKeysHarmonic) MeterGreen else StatusOfflineGreen,
             maxLines = 1,
           )
         }
       }
 
-      // Compact Master Volume slider bar matching reference image.
-      Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(1.dp),
-      ) {
-        MasterVolBar(
-          value = uiState.masterVolume,
-          meterL = uiState.masterRmsL,
-          meterR = uiState.masterRmsR,
-          onValueChange = onMasterVolumeChange,
-          modifier = Modifier.width(68.dp).height(17.dp),
-        )
-        Text(
-          text = "MASTER VOL",
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, lineHeight = 8.sp, letterSpacing = 0.3.sp),
-          color = TextMuted,
-          maxLines = 1,
-        )
-      }
+      // Master Volume bar with full 40dp touch height.
+      MasterVolBar(
+        value = uiState.masterVolume,
+        meterL = uiState.masterRmsL,
+        meterR = uiState.masterRmsR,
+        onValueChange = onMasterVolumeChange,
+        modifier = Modifier.width(64.dp).height(40.dp),
+      )
     }
 
-    // Center cluster: Tiny SYNC/CUE pills + Dual stacked live waveforms + Timecodes
+    // Center cluster: Deck A/B status badges + Dual stacked live waveforms + Timecodes
     Row(
       modifier = Modifier.weight(1f).fillMaxHeight(),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       Column(
-        modifier = Modifier.fillMaxHeight(),
+        modifier = Modifier.fillMaxHeight().padding(vertical = 1.dp),
         verticalArrangement = Arrangement.SpaceBetween,
       ) {
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-          MiniEdgeTag(text = "SYNC", color = DeckACyan, active = uiState.deckA.isSynced, onClick = onSyncA)
-          MiniEdgeTag(text = "CUE", color = TextSecondary, active = false, onClick = onCueA)
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-          MiniEdgeTag(text = "SYNC", color = DeckBAmber, active = uiState.deckB.isSynced, onClick = onSyncB)
-          MiniEdgeTag(text = "CUE", color = TextSecondary, active = false, onClick = onCueB)
-        }
+        DeckLaneBadge(label = "A", color = DeckACyan, synced = uiState.deckA.isSynced)
+        DeckLaneBadge(label = "B", color = DeckBAmber, synced = uiState.deckB.isSynced)
       }
 
       DualWaveformBar(
@@ -198,28 +180,28 @@ fun TopConsoleBar(
       ) {
         Column(horizontalAlignment = Alignment.End) {
           Text(
-            text = formatTimecode(uiState.deckA.positionSeconds),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 9.sp),
+            text = if (uiState.deckA.isLoaded) formatTimecode(uiState.deckA.positionSeconds) else "--:--",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.8.sp, lineHeight = 8.8.sp),
             color = TextPrimary,
             maxLines = 1,
           )
           Text(
-            text = formatTimecode(uiState.deckA.durationSeconds),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp, lineHeight = 7.5.sp),
+            text = if (uiState.deckA.isLoaded) formatTimecode(uiState.deckA.durationSeconds) else "--:--",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp, lineHeight = 7.4.sp),
             color = TextMuted,
             maxLines = 1,
           )
         }
         Column(horizontalAlignment = Alignment.End) {
           Text(
-            text = formatTimecode(uiState.deckB.positionSeconds),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 9.sp),
+            text = if (uiState.deckB.isLoaded) formatTimecode(uiState.deckB.positionSeconds) else "--:--",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.8.sp, lineHeight = 8.8.sp),
             color = TextPrimary,
             maxLines = 1,
           )
           Text(
-            text = formatTimecode(uiState.deckB.durationSeconds),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp, lineHeight = 7.5.sp),
+            text = if (uiState.deckB.isLoaded) formatTimecode(uiState.deckB.durationSeconds) else "--:--",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp, lineHeight = 7.4.sp),
             color = TextMuted,
             maxLines = 1,
           )
@@ -227,10 +209,10 @@ fun TopConsoleBar(
       }
     }
 
-    // Right cluster: REC button + timer, Library, 3D tilt toggle, Settings
+    // Right cluster: REC, Auto Mix, Library, 3D, Settings (all >= 40dp touch height)
     Row(
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(5.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       RecButton(
         isRecording = uiState.isRecording,
@@ -245,10 +227,10 @@ fun TopConsoleBar(
         shape = RoundedCornerShape(6.dp),
         color = MeterGreen.copy(alpha = 0.16f),
         border = BorderStroke(1.dp, MeterGreen.copy(alpha = 0.72f)),
-        modifier = Modifier.height(36.dp).testTag("top_auto_mix_button"),
+        modifier = Modifier.height(40.dp).testTag("top_auto_mix_button"),
       ) {
         Row(
-          modifier = Modifier.padding(horizontal = 7.dp),
+          modifier = Modifier.padding(horizontal = 8.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -278,7 +260,7 @@ fun TopConsoleBar(
 
       TopIconButton(
         icon = Icons.Filled.ViewInAr,
-        contentDescription = "Toggle 3D deck perspective tilt",
+        contentDescription = "Toggle 3D deck perspective",
         active = uiState.is3DEnabled,
         activeColor = DeckACyan,
         onClick = onToggle3D,
@@ -336,7 +318,7 @@ private fun RecButton(
     shape = RoundedCornerShape(6.dp),
     color = bgColor,
     border = BorderStroke(if (clipWarning) 1.5.dp else 1.dp, borderColor),
-    modifier = Modifier.height(36.dp).testTag("rec_button"),
+    modifier = Modifier.height(40.dp).testTag("rec_button"),
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 8.dp),
@@ -375,21 +357,20 @@ private fun RecButton(
 }
 
 @Composable
-private fun MiniEdgeTag(text: String, color: Color, active: Boolean = false, onClick: () -> Unit) {
+private fun DeckLaneBadge(label: String, color: Color, synced: Boolean) {
   Box(
     modifier =
-      Modifier.width(26.dp)
-        .clip(RoundedCornerShape(2.5.dp))
-        .background(if (active) color else Color(0xFF0A0D12))
-        .border(0.6.dp, if (active) color else color.copy(alpha = 0.45f), RoundedCornerShape(2.5.dp))
-        .clickable(onClick = onClick)
-        .padding(horizontal = 2.dp, vertical = 1.dp),
+      Modifier.width(18.dp)
+        .height(17.dp)
+        .clip(RoundedCornerShape(3.dp))
+        .background(if (synced) color else Color(0xFF0A0D12))
+        .border(0.8.dp, if (synced) color else color.copy(alpha = 0.55f), RoundedCornerShape(3.dp)),
     contentAlignment = Alignment.Center,
   ) {
     Text(
-      text = text,
-      style = MaterialTheme.typography.labelSmall.copy(fontSize = 5.8.sp, lineHeight = 6.5.sp),
-      color = if (active) ConsoleBackground else color,
+      text = label,
+      style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp, lineHeight = 8.sp),
+      color = if (synced) ConsoleBackground else color,
       maxLines = 1,
     )
   }
@@ -409,14 +390,14 @@ private fun TopIconButton(
     shape = RoundedCornerShape(6.dp),
     color = if (active) DeckACyanContainer else DeckSurface,
     border = BorderStroke(1.dp, if (active) activeColor else HairlineBorder),
-    modifier = Modifier.size(36.dp).testTag(testTag),
+    modifier = Modifier.size(40.dp).testTag(testTag),
   ) {
     Box(contentAlignment = Alignment.Center) {
       Icon(
         imageVector = icon,
         contentDescription = contentDescription,
         tint = if (active) activeColor else TextSecondary,
-        modifier = Modifier.size(18.dp),
+        modifier = Modifier.size(19.dp),
       )
     }
   }
@@ -432,12 +413,9 @@ private fun MasterVolBar(
 ) {
   val cb = rememberUpdatedState(onValueChange)
   val norm = (value / 1.2f).coerceIn(0f, 1f)
-  Box(
+  Column(
     modifier =
       modifier
-        .clip(RoundedCornerShape(4.dp))
-        .background(ControlWell)
-        .border(0.8.dp, HairlineBorder, RoundedCornerShape(4.dp))
         .testTag("master_volume_slider")
         .pointerInput(Unit) {
           awaitEachGesture {
@@ -456,39 +434,56 @@ private fun MasterVolBar(
               cb.value(((change.position.x / w) * 1.2f).coerceIn(0f, 1.2f))
             }
           }
-        }
+        },
+    verticalArrangement = Arrangement.Center,
+    horizontalAlignment = Alignment.CenterHorizontally,
   ) {
-    Canvas(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(2.dp)) {
-      val fillW = size.width * norm
-      val barH = size.height * 0.56f
-      drawRoundRect(
-        brush = Brush.horizontalGradient(listOf(TextSecondary, TextPrimary)),
-        topLeft = Offset.Zero,
-        size = Size(fillW, barH),
-        cornerRadius = CornerRadius(1.5.dp.toPx()),
-      )
-      // Live mini stereo RMS master bus output bars underneath slider track.
-      val meterY = barH + 1.5.dp.toPx()
-      val meterH = ((size.height - meterY) * 0.45f).coerceAtLeast(1f)
-      val mW = (meterL * 1.4f).coerceIn(0f, 1f) * size.width
-      val mR = (meterR * 1.4f).coerceIn(0f, 1f) * size.width
-      if (mW > 0.5f) {
+    Box(
+      modifier =
+        Modifier.fillMaxWidth()
+          .height(19.dp)
+          .clip(RoundedCornerShape(4.dp))
+          .background(ControlWell)
+          .border(0.8.dp, HairlineBorder, RoundedCornerShape(4.dp))
+    ) {
+      Canvas(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(2.dp)) {
+        val fillW = size.width * norm
+        val barH = size.height * 0.56f
         drawRoundRect(
-          color = if (meterL > 0.72f) MeterClipRed else MeterGreen,
-          topLeft = Offset(0f, meterY),
-          size = Size(mW, meterH),
-          cornerRadius = CornerRadius(1.dp.toPx()),
+          brush = Brush.horizontalGradient(listOf(TextSecondary, TextPrimary)),
+          topLeft = Offset.Zero,
+          size = Size(fillW, barH),
+          cornerRadius = CornerRadius(1.5.dp.toPx()),
         )
-      }
-      if (mR > 0.5f) {
-        drawRoundRect(
-          color = if (meterR > 0.72f) MeterClipRed else MeterGreen,
-          topLeft = Offset(0f, meterY + meterH + 0.8.dp.toPx()),
-          size = Size(mR, meterH),
-          cornerRadius = CornerRadius(1.dp.toPx()),
-        )
+        // Live mini stereo RMS master bus output bars underneath slider track.
+        val meterY = barH + 1.5.dp.toPx()
+        val meterH = ((size.height - meterY) * 0.45f).coerceAtLeast(1f)
+        val mW = (meterL * 1.4f).coerceIn(0f, 1f) * size.width
+        val mR = (meterR * 1.4f).coerceIn(0f, 1f) * size.width
+        if (mW > 0.5f) {
+          drawRoundRect(
+            color = if (meterL > 0.72f) MeterClipRed else MeterGreen,
+            topLeft = Offset(0f, meterY),
+            size = Size(mW, meterH),
+            cornerRadius = CornerRadius(1.dp.toPx()),
+          )
+        }
+        if (mR > 0.5f) {
+          drawRoundRect(
+            color = if (meterR > 0.72f) MeterClipRed else MeterGreen,
+            topLeft = Offset(0f, meterY + meterH + 0.8.dp.toPx()),
+            size = Size(mR, meterH),
+            cornerRadius = CornerRadius(1.dp.toPx()),
+          )
+        }
       }
     }
+    Text(
+      text = "MASTER",
+      style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, lineHeight = 8.sp, letterSpacing = 0.3.sp),
+      color = TextMuted,
+      maxLines = 1,
+    )
   }
 }
 

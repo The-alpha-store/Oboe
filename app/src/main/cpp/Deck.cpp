@@ -2,8 +2,29 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 
 namespace decklab {
+
+namespace {
+constexpr double kTwoPi = 6.28318530717958647692;
+constexpr float kVinylDegPerSec = 200.0f; // 33 1/3 RPM = 1.8 s/rev = 200 deg/s
+
+inline float cubicHermite(float ym1, float y0, float y1, float y2, float t) noexcept {
+    // 4-point, 3rd-order Hermite interpolation — smooth in both forward and reverse directions.
+    const float c0 = y0;
+    const float c1 = 0.5f * (y1 - ym1);
+    const float c2 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+    const float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
+    return ((c3 * t + c2) * t + c1) * t + c0;
+}
+} // namespace
+
+int64_t Deck::monotonicNowNs() noexcept {
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + static_cast<int64_t>(ts.tv_nsec);
+}
 
 const TrackBuffer* Deck::swapTrack(const TrackBuffer* newBuffer) noexcept {
     playing_.store(false, std::memory_order_release);
@@ -14,6 +35,17 @@ const TrackBuffer* Deck::swapTrack(const TrackBuffer* newBuffer) noexcept {
     slipHotCueHeld_.store(false, std::memory_order_release);
     slipLoopActive_.store(false, std::memory_order_release);
     slipWasPlayingBeforeAction_.store(false, std::memory_order_release);
+    scratchActive_.store(false, std::memory_order_release);
+    scratchTargetVelocity_.store(0.0f, std::memory_order_release);
+    scratchWasPlaying_.store(false, std::memory_order_release);
+    scratchReleaseRampActive_.store(false, std::memory_order_release);
+    scratchHeldSilent_.store(false, std::memory_order_release);
+    outerRingNudge_.store(0.0f, std::memory_order_release);
+    scratchActionMode_.store(kScratchNone, std::memory_order_release);
+    scratchActionResetFlag_.store(true, std::memory_order_release);
+    actionWasPlaying_.store(false, std::memory_order_release);
+    pendingTouchNs_.store(0, std::memory_order_release);
+    lastTouchToSoundMs_.store(-1.0f, std::memory_order_release);
     tapeStopActive_.store(false, std::memory_order_release);
     tapeStopPausedDeck_.store(false, std::memory_order_release);
     loopEnabled_.store(false, std::memory_order_release);
@@ -22,7 +54,7 @@ const TrackBuffer* Deck::swapTrack(const TrackBuffer* newBuffer) noexcept {
     resetFiltersFlag_.store(true, std::memory_order_release);
 
     if (newBuffer != nullptr) {
-        totalFrames_.store(newBuffer->frameCount, std::memory_order_release);
+        totalFrames_.store(newBuffer->frameCount.load(std::memory_order_acquire), std::memory_order_release);
         trackSampleRate_.store(
             std::max(8000, newBuffer->sampleRate),
             std::memory_order_release
@@ -38,7 +70,7 @@ const TrackBuffer* Deck::swapTrack(const TrackBuffer* newBuffer) noexcept {
 void Deck::setPlaying(bool playing) noexcept {
     const TrackBuffer* buf = activeBuffer_.load(std::memory_order_acquire);
     const int64_t avail = (buf != nullptr)
-        ? std::min<int64_t>(buf->frameCount, buf->availableFrames.load(std::memory_order_acquire))
+        ? std::min<int64_t>(buf->frameCount.load(std::memory_order_acquire), buf->availableFrames.load(std::memory_order_acquire))
         : 0;
     if (buf == nullptr || avail <= 1) {
         playing_.store(false, std::memory_order_release);
@@ -52,6 +84,9 @@ void Deck::setPlaying(bool playing) noexcept {
             resetFiltersFlag_.store(true, std::memory_order_release);
         }
         tapeStopPausedDeck_.store(false, std::memory_order_release);
+        scratchActionMode_.store(kScratchNone, std::memory_order_release);
+        scratchReleaseRampActive_.store(false, std::memory_order_release);
+        scratchHeldSilent_.store(false, std::memory_order_release);
     }
     playing_.store(playing, std::memory_order_release);
 }
@@ -64,6 +99,13 @@ void Deck::cue() noexcept {
     slipScratching_.store(false, std::memory_order_release);
     slipHotCueHeld_.store(false, std::memory_order_release);
     slipLoopActive_.store(false, std::memory_order_release);
+    scratchActive_.store(false, std::memory_order_release);
+    scratchTargetVelocity_.store(0.0f, std::memory_order_release);
+    scratchReleaseRampActive_.store(false, std::memory_order_release);
+    scratchHeldSilent_.store(false, std::memory_order_release);
+    outerRingNudge_.store(0.0f, std::memory_order_release);
+    scratchActionMode_.store(kScratchNone, std::memory_order_release);
+    scratchActionResetFlag_.store(true, std::memory_order_release);
     tapeStopActive_.store(false, std::memory_order_release);
     tapeStopPausedDeck_.store(false, std::memory_order_release);
     resetFiltersFlag_.store(true, std::memory_order_release);
@@ -176,7 +218,7 @@ void Deck::setFxTapeStop(bool active) noexcept {
         // Releasing tape stop: if tape stop was the reason we paused, resume playback smoothly.
         if (tapeStopPausedDeck_.exchange(false, std::memory_order_acq_rel)) {
             const TrackBuffer* buf = activeBuffer_.load(std::memory_order_acquire);
-            if (buf != nullptr && buf->frameCount > 1) {
+            if (buf != nullptr && buf->frameCount.load(std::memory_order_acquire) > 1) {
                 playing_.store(true, std::memory_order_release);
             }
         }
@@ -206,6 +248,7 @@ void Deck::tryExitSlipAndSnap() noexcept {
         const double maxF = (frames > 1) ? static_cast<double>(frames - 1) : 0.0;
         const double ghost = std::clamp(ghostPlayheadFrames_.load(std::memory_order_acquire), 0.0, maxF);
         playheadFrames_.store(ghost, std::memory_order_release);
+        scratchDeclickFlag_.store(true, std::memory_order_release);
         resetFiltersFlag_.store(true, std::memory_order_release);
     }
 }
@@ -277,6 +320,138 @@ void Deck::clearLoop() noexcept {
 
 void Deck::setKeyLock(bool enabled) noexcept {
     keyLockEnabled_.store(enabled && timeStretcher_.isAvailable(), std::memory_order_relaxed);
+}
+
+void Deck::setScratchActive(bool active, int64_t eventUptimeNs) noexcept {
+    const int64_t stampNs = (eventUptimeNs > 0) ? eventUptimeNs : monotonicNowNs();
+    if (active) {
+        const TrackBuffer* buf = activeBuffer_.load(std::memory_order_acquire);
+        const int64_t avail = (buf != nullptr)
+            ? std::min<int64_t>(buf->frameCount.load(std::memory_order_acquire), buf->availableFrames.load(std::memory_order_acquire))
+            : 0;
+        if (buf == nullptr || avail <= 1) return;
+
+        // Clear any running automated scratch action/pattern so the DJ's hand takes over immediately.
+        scratchActionMode_.store(kScratchNone, std::memory_order_release);
+        scratchActionResetFlag_.store(true, std::memory_order_release);
+        scratchReleaseRampActive_.store(false, std::memory_order_release);
+
+        if (!scratchActive_.load(std::memory_order_acquire)) {
+            const bool wasPlaying = playing_.load(std::memory_order_acquire);
+            scratchWasPlaying_.store(wasPlaying, std::memory_order_release);
+            if (slipEnabled_.load(std::memory_order_acquire)) {
+                beginSlipIfNeeded();
+                slipScratching_.store(true, std::memory_order_release);
+            }
+        }
+        scratchTargetVelocity_.store(0.0f, std::memory_order_release);
+        scratchHeldSilent_.store(true, std::memory_order_release);
+        pendingTouchNs_.store(stampNs, std::memory_order_release);
+        scratchActive_.store(true, std::memory_order_release);
+    } else {
+        const bool wasActive = scratchActive_.exchange(false, std::memory_order_acq_rel);
+        if (!wasActive) return;
+        scratchTargetVelocity_.store(0.0f, std::memory_order_release);
+        scratchHeldSilent_.store(false, std::memory_order_release);
+        slipScratching_.store(false, std::memory_order_release);
+        tryExitSlipAndSnap();
+        // Trigger smooth ~100 ms ramp back to targetRate (or short decay to stop if paused before touch).
+        scratchReleaseRampActive_.store(true, std::memory_order_release);
+        pendingTouchNs_.store(stampNs, std::memory_order_release);
+    }
+}
+
+void Deck::setScratchVelocity(float rate, int64_t eventUptimeNs) noexcept {
+    const float clamped = std::clamp(rate, -6.0f, 6.0f);
+    scratchTargetVelocity_.store(clamped, std::memory_order_release);
+    if (scratchActive_.load(std::memory_order_acquire)) {
+        scratchHeldSilent_.store(std::fabs(clamped) < 0.04f, std::memory_order_relaxed);
+        const int64_t stampNs = (eventUptimeNs > 0) ? eventUptimeNs : monotonicNowNs();
+        pendingTouchNs_.store(stampNs, std::memory_order_release);
+    }
+}
+
+void Deck::setOuterRingNudge(float rateDelta) noexcept {
+    outerRingNudge_.store(std::clamp(rateDelta, -0.12f, 0.12f), std::memory_order_relaxed);
+}
+
+void Deck::triggerBackspin() noexcept {
+    const TrackBuffer* buf = activeBuffer_.load(std::memory_order_acquire);
+    const int64_t avail = (buf != nullptr)
+        ? std::min<int64_t>(buf->frameCount.load(std::memory_order_acquire), buf->availableFrames.load(std::memory_order_acquire))
+        : 0;
+    if (buf == nullptr || avail <= 1) return;
+
+    actionWasPlaying_.store(playing_.load(std::memory_order_acquire), std::memory_order_release);
+    scratchActive_.store(false, std::memory_order_release);
+    scratchReleaseRampActive_.store(false, std::memory_order_release);
+    scratchHeldSilent_.store(false, std::memory_order_release);
+    if (slipEnabled_.load(std::memory_order_acquire)) {
+        beginSlipIfNeeded();
+        slipScratching_.store(true, std::memory_order_release);
+    }
+    scratchActionResetFlag_.store(true, std::memory_order_release);
+    scratchActionMode_.store(kScratchBackspin, std::memory_order_release);
+    pendingTouchNs_.store(monotonicNowNs(), std::memory_order_release);
+}
+
+void Deck::triggerBrake() noexcept {
+    const TrackBuffer* buf = activeBuffer_.load(std::memory_order_acquire);
+    const int64_t avail = (buf != nullptr)
+        ? std::min<int64_t>(buf->frameCount.load(std::memory_order_acquire), buf->availableFrames.load(std::memory_order_acquire))
+        : 0;
+    if (buf == nullptr || avail <= 1) return;
+
+    const int32_t current = scratchActionMode_.load(std::memory_order_acquire);
+    if (current == kScratchBrake) {
+        // Re-tap cancels brake cleanly.
+        scratchActionMode_.store(kScratchNone, std::memory_order_release);
+        return;
+    }
+    actionWasPlaying_.store(playing_.load(std::memory_order_acquire), std::memory_order_release);
+    scratchActive_.store(false, std::memory_order_release);
+    scratchReleaseRampActive_.store(false, std::memory_order_release);
+    scratchHeldSilent_.store(false, std::memory_order_release);
+    scratchActionResetFlag_.store(true, std::memory_order_release);
+    scratchActionMode_.store(kScratchBrake, std::memory_order_release);
+    pendingTouchNs_.store(monotonicNowNs(), std::memory_order_release);
+}
+
+void Deck::setScratchPattern(int32_t mode, float bpm) noexcept {
+    if (mode < kScratchBaby || mode > kScratchTransformer) {
+        const int32_t prev = scratchActionMode_.exchange(kScratchNone, std::memory_order_acq_rel);
+        if (prev >= kScratchBaby) {
+            slipScratching_.store(false, std::memory_order_release);
+            tryExitSlipAndSnap();
+            scratchWasPlaying_.store(actionWasPlaying_.load(std::memory_order_acquire), std::memory_order_release);
+            scratchReleaseRampActive_.store(true, std::memory_order_release);
+        }
+        return;
+    }
+    // Never invent a fake BPM for BPM-synced patterns.
+    if (bpm < 50.0f || bpm > 240.0f) return;
+
+    const TrackBuffer* buf = activeBuffer_.load(std::memory_order_acquire);
+    const int64_t avail = (buf != nullptr)
+        ? std::min<int64_t>(buf->frameCount.load(std::memory_order_acquire), buf->availableFrames.load(std::memory_order_acquire))
+        : 0;
+    if (buf == nullptr || avail <= 1) return;
+
+    const int32_t prev = scratchActionMode_.load(std::memory_order_acquire);
+    if (prev < kScratchBaby) {
+        actionWasPlaying_.store(playing_.load(std::memory_order_acquire), std::memory_order_release);
+    }
+    scratchActive_.store(false, std::memory_order_release);
+    scratchReleaseRampActive_.store(false, std::memory_order_release);
+    scratchHeldSilent_.store(false, std::memory_order_release);
+    scratchPatternBpm_.store(bpm, std::memory_order_relaxed);
+    if (slipEnabled_.load(std::memory_order_acquire)) {
+        beginSlipIfNeeded();
+        slipScratching_.store(true, std::memory_order_release);
+    }
+    scratchActionResetFlag_.store(true, std::memory_order_release);
+    scratchActionMode_.store(mode, std::memory_order_release);
+    pendingTouchNs_.store(monotonicNowNs(), std::memory_order_release);
 }
 
 void Deck::updateDspIfNeeded(float sampleRate) noexcept {
@@ -401,36 +576,71 @@ void Deck::processAdd(
     const bool slipActive = slipActive_.load(std::memory_order_acquire);
     const bool slipWasPlaying = slipWasPlayingBeforeAction_.load(std::memory_order_relaxed);
     const bool slipScratching = slipScratching_.load(std::memory_order_acquire);
+    const bool scratchActive = scratchActive_.load(std::memory_order_acquire);
+    const bool releaseRampActive = scratchReleaseRampActive_.load(std::memory_order_acquire);
+    const int32_t actionMode = scratchActionMode_.load(std::memory_order_acquire);
+    const bool actionActive = (actionMode != kScratchNone);
+
+    // Measure touch-to-sound delay (only executes vDSO clock_gettime when a touch event is pending).
+    const int64_t touchNs = pendingTouchNs_.exchange(0, std::memory_order_acq_rel);
+    if (touchNs > 0) {
+        const int64_t deltaNs = monotonicNowNs() - touchNs;
+        if (deltaNs >= 0 && deltaNs < 500000000LL) {
+            lastTouchToSoundMs_.store(static_cast<float>(deltaNs) * 1.0e-6f, std::memory_order_release);
+        }
+    }
+
+    if (scratchDeclickFlag_.exchange(false, std::memory_order_acq_rel)) {
+        scratchDeclickSamplesLeft_ = std::max<int32_t>(1, static_cast<int32_t>(sr * 0.004f));
+    }
+
+    if (scratchActionResetFlag_.exchange(false, std::memory_order_acq_rel)) {
+        actionElapsedSec_ = 0.0f;
+        patternBeatPhase_ = 0.0;
+        patternOriginFrames_ = playheadFrames_.load(std::memory_order_relaxed);
+        brakeStartRate_ = std::max(0.25f, std::fabs(smoothedRate_));
+    }
 
     const float targetGain = gain_.load(std::memory_order_relaxed);
     const float targetVol = volume_.load(std::memory_order_relaxed);
     const float targetRate = playbackRate_.load(std::memory_order_relaxed);
+    const float targetNudge = outerRingNudge_.load(std::memory_order_relaxed);
+    const float targetScratchVel = scratchTargetVelocity_.load(std::memory_order_acquire);
+    const float patternBpm = scratchPatternBpm_.load(std::memory_order_relaxed);
     const bool cueOn = headphoneCue_.load(std::memory_order_relaxed);
     const bool tapeStopOn = tapeStopActive_.load(std::memory_order_relaxed);
     const float stopDurationSec = 0.3f + fxParamCopy_.load(std::memory_order_relaxed) * 1.2f;
 
-    // Even when audio output is paused (e.g., while scratching in Slip Mode), keep ghost playhead moving!
-    if (buffer != nullptr && buffer->frameCount > 1 && !isPlaying && slipActive && slipWasPlaying && slipScratching) {
-        const double srRatio = static_cast<double>(buffer->sampleRate) / static_cast<double>(sr);
-        const double maxIndex = static_cast<double>(buffer->frameCount - 1);
-        double ghost = ghostPlayheadFrames_.load(std::memory_order_relaxed);
-        ghost = std::min(maxIndex, ghost + static_cast<double>(targetRate) * srRatio * numFrames);
-        ghostPlayheadFrames_.store(ghost, std::memory_order_release);
-    }
-
-    // Drain FX wet tail naturally when deck is paused or stopped.
-    const int64_t available = (buffer != nullptr)
-        ? std::min<int64_t>(buffer->frameCount, buffer->availableFrames.load(std::memory_order_acquire))
+    const int64_t bufTotal = (buffer != nullptr)
+        ? buffer->frameCount.load(std::memory_order_acquire)
         : 0;
-    const bool stillDecoding = (buffer != nullptr && available < buffer->frameCount);
-    if (buffer == nullptr || !isPlaying || available <= 1) {
+    const int64_t available = (buffer != nullptr)
+        ? std::min<int64_t>(bufTotal, buffer->availableFrames.load(std::memory_order_acquire))
+        : 0;
+    const bool stillDecoding = (buffer != nullptr && available < bufTotal);
+    const bool shouldProcessAudio = (isPlaying || scratchActive || releaseRampActive || actionActive);
+
+    if (buffer == nullptr || !shouldProcessAudio || available <= 1) {
         smoothedGain_ = targetGain;
         smoothedVolume_ = targetVol;
         smoothedRate_ = targetRate;
+        smoothedScratchVel_ = 0.0f;
+        scratchGateGain_ = 1.0f;
+        smoothedNudge_ = 0.0f;
         smoothedCrossfaderGain_ = targetCrossfaderGain;
+        releaseRampStarted_ = false;
 
         if (!tapeStopOn) {
             tapeStopMult_ = std::min(1.0f, tapeStopMult_ + static_cast<float>(numFrames) / (sr * 0.25f));
+        }
+
+        // Keep ghost playhead advancing when Slip Mode is active and deck was playing.
+        if (buffer != nullptr && bufTotal > 1 && slipActive && slipWasPlaying && slipScratching) {
+            const double srRatio = static_cast<double>(buffer->sampleRate) / static_cast<double>(sr);
+            const double maxIndex = static_cast<double>(bufTotal - 1);
+            double ghost = ghostPlayheadFrames_.load(std::memory_order_relaxed);
+            ghost = std::min(maxIndex, ghost + static_cast<double>(targetRate) * srRatio * numFrames);
+            ghostPlayheadFrames_.store(ghost, std::memory_order_release);
         }
 
         if (fx_.hasActiveOrTail()) {
@@ -485,6 +695,14 @@ void Deck::processAdd(
     int32_t processedFrames = 0;
 
     constexpr float kSmoothCoeff = 0.0045f;
+    const float invSr = 1.0f / sr;
+    // Responsive ~7 ms touch-velocity smoothing so scratches track fast hand motion without zipper noise.
+    const float scratchVelAlpha = 1.0f - std::exp(-invSr / 0.007f);
+    // Crisp ~2.5 ms anti-click fader/mute gate envelope.
+    const float gateAlpha = 1.0f - std::exp(-invSr / 0.0025f);
+    const float nudgeAlpha = 1.0f - std::exp(-invSr / 0.012f);
+    const float declickSamplesTotal = std::max(1.0f, sr * 0.004f);
+
     const float rampDownStep = 1.0f / std::max(1.0f, sr * stopDurationSec);
     const float rampUpStep = 1.0f / std::max(1.0f, sr * std::max(0.20f, stopDurationSec * 0.45f));
 
@@ -493,47 +711,173 @@ void Deck::processAdd(
     }
     prevTapeStopActive_ = tapeStopOn;
 
+    // Release ramp initialization when transitioning out of scratch/pattern.
+    if (releaseRampActive && !releaseRampStarted_) {
+        releaseRampStarted_ = true;
+        releaseRampElapsedSec_ = 0.0f;
+        releaseStartRate_ = smoothedScratchVel_;
+        releaseTargetRate_ = scratchWasPlaying_.load(std::memory_order_acquire) ? targetRate : 0.0f;
+    } else if (!releaseRampActive) {
+        releaseRampStarted_ = false;
+    }
+
     for (int32_t i = 0; i < numFrames; ++i) {
         smoothedGain_ += (targetGain - smoothedGain_) * kSmoothCoeff;
         smoothedVolume_ += (targetVol - smoothedVolume_) * kSmoothCoeff;
         smoothedRate_ += (targetRate - smoothedRate_) * kSmoothCoeff;
+        smoothedNudge_ += (targetNudge - smoothedNudge_) * nudgeAlpha;
         smoothedCrossfaderGain_ += (targetCrossfaderGain - smoothedCrossfaderGain_) * kSmoothCoeff;
 
-        // Tape Stop smooth velocity ramp.
-        if (tapeStopOn) {
-            tapeStopMult_ = std::max(0.0f, tapeStopMult_ - rampDownStep);
-            if (tapeStopMult_ <= 0.0005f) {
-                tapeStopMult_ = 0.0f;
-                tapeStopPausedDeck_.store(true, std::memory_order_release);
-                playing_.store(false, std::memory_order_release);
-                break;
+        // Determine instantaneous playback velocity & scratch fader gate.
+        float effectiveRate = smoothedRate_ + smoothedNudge_;
+        float targetGate = 1.0f;
+        bool stopDeckAfterBlock = false;
+        bool finishAction = false;
+        bool finishRelease = false;
+
+        if (scratchActive) {
+            smoothedScratchVel_ += (targetScratchVel - smoothedScratchVel_) * scratchVelAlpha;
+            effectiveRate = smoothedScratchVel_;
+            // Held disc is silent; fade out smoothly over ~2.5 ms.
+            const bool pinnedStart = (pos <= 0.0 && effectiveRate < -0.02f);
+            const bool pinnedEnd = (pos >= static_cast<double>(maxIndex) && effectiveRate > 0.02f);
+            targetGate = (std::fabs(effectiveRate) < 0.04f || pinnedStart || pinnedEnd) ? 0.0f : 1.0f;
+        } else if (actionMode == kScratchBackspin) {
+            constexpr float kBackspinDurSec = 0.65f;
+            actionElapsedSec_ += invSr;
+            const float u = std::clamp(actionElapsedSec_ / kBackspinDurSec, 0.0f, 1.0f);
+            const float decel = (1.0f - u) * (1.0f - u);
+            effectiveRate = -4.5f * decel;
+            smoothedScratchVel_ = effectiveRate;
+            targetGate = (u > 0.85f) ? ((1.0f - u) / 0.15f) : 1.0f;
+            if (pos <= 0.0 || u >= 1.0f) {
+                finishAction = true;
+                targetGate = 0.0f;
+                if (!slipEnabled_.load(std::memory_order_acquire)) {
+                    stopDeckAfterBlock = true;
+                }
             }
-        } else if (tapeStopMult_ < 1.0f) {
-            tapeStopMult_ = std::min(1.0f, tapeStopMult_ + rampUpStep);
+        } else if (actionMode == kScratchBrake) {
+            constexpr float kBrakeDurSec = 0.55f;
+            actionElapsedSec_ += invSr;
+            const float u = std::clamp(actionElapsedSec_ / kBrakeDurSec, 0.0f, 1.0f);
+            const float decel = (1.0f - u) * (1.0f - u);
+            effectiveRate = brakeStartRate_ * decel;
+            smoothedScratchVel_ = effectiveRate;
+            targetGate = (u > 0.88f) ? ((1.0f - u) / 0.12f) : 1.0f;
+            if (u >= 1.0f) {
+                finishAction = true;
+                targetGate = 0.0f;
+                stopDeckAfterBlock = true;
+            }
+        } else if (actionMode == kScratchBaby && patternBpm >= 50.0f) {
+            // 1-beat sinusoidal forward/back scratch, fader open continuously.
+            patternBeatPhase_ += (static_cast<double>(patternBpm) / 60.0) * static_cast<double>(invSr);
+            const double u = std::fmod(patternBeatPhase_, 1.0);
+            effectiveRate = static_cast<float>(2.5 * std::sin(kTwoPi * u));
+            smoothedScratchVel_ = effectiveRate;
+            targetGate = 1.0f;
+        } else if (actionMode == kScratchChirp && patternBpm >= 50.0f) {
+            // 1/2-beat crisp forward/back motion with sharp de-clicked cut at turnaround.
+            patternBeatPhase_ += (static_cast<double>(patternBpm) / 60.0) * static_cast<double>(invSr);
+            const double u = std::fmod(patternBeatPhase_ * 2.0, 1.0);
+            const bool forward = (u < 0.5);
+            const double halfU = forward ? (u * 2.0) : ((u - 0.5) * 2.0);
+            const float shape = static_cast<float>(std::sin(3.14159265358979323846 * halfU));
+            effectiveRate = (forward ? 3.2f : -3.2f) * (0.35f + 0.65f * shape);
+            smoothedScratchVel_ = effectiveRate;
+            const bool inCut = (u >= 0.42 && u <= 0.58) || u < 0.07 || u > 0.93;
+            targetGate = inCut ? 0.0f : 1.0f;
+        } else if (actionMode == kScratchTransformer && patternBpm >= 50.0f) {
+            // Steady forward playback chopped with crisp 1/16-note rhythmic fader gates.
+            patternBeatPhase_ += (static_cast<double>(patternBpm) / 60.0) * static_cast<double>(invSr);
+            const double u = std::fmod(patternBeatPhase_ * 4.0, 1.0);
+            effectiveRate = targetRate;
+            smoothedScratchVel_ = effectiveRate;
+            targetGate = (u < 0.46) ? 1.0f : 0.0f;
+        } else if (releaseRampActive) {
+            const bool resumePlaying = scratchWasPlaying_.load(std::memory_order_acquire);
+            const float rampDurSec = resumePlaying ? 0.100f : 0.045f; // ~100 ms release ramp back to normal speed
+            releaseRampElapsedSec_ += invSr;
+            const float u = std::clamp(releaseRampElapsedSec_ / rampDurSec, 0.0f, 1.0f);
+            effectiveRate = releaseStartRate_ + (releaseTargetRate_ - releaseStartRate_) * u;
+            smoothedScratchVel_ = effectiveRate;
+            targetGate = resumePlaying ? 1.0f : (1.0f - u);
+            if (u >= 1.0f) {
+                finishRelease = true;
+                if (resumePlaying) {
+                    smoothedRate_ = targetRate;
+                    effectiveRate = targetRate;
+                    targetGate = 1.0f;
+                } else {
+                    effectiveRate = 0.0f;
+                    targetGate = 0.0f;
+                    stopDeckAfterBlock = true;
+                }
+            }
+        } else {
+            smoothedScratchVel_ = effectiveRate;
+            // Tape Stop smooth velocity ramp (normal playback).
+            if (tapeStopOn) {
+                tapeStopMult_ = std::max(0.0f, tapeStopMult_ - rampDownStep);
+                if (tapeStopMult_ <= 0.0005f) {
+                    tapeStopMult_ = 0.0f;
+                    tapeStopPausedDeck_.store(true, std::memory_order_release);
+                    playing_.store(false, std::memory_order_release);
+                    break;
+                }
+            } else if (tapeStopMult_ < 1.0f) {
+                tapeStopMult_ = std::min(1.0f, tapeStopMult_ + rampUpStep);
+            }
+            effectiveRate *= tapeStopMult_;
         }
 
-        // Seamless phase-preserving loop wrap.
-        if (loopActive && loopLength > 32.0 && pos >= loopEnd) {
+        scratchGateGain_ += (targetGate - scratchGateGain_) * gateAlpha;
+
+        // De-click envelope across Slip Mode jump/snap discontinuities.
+        if (scratchDeclickSamplesLeft_ > 0) {
+            const float fracDone = 1.0f - (static_cast<float>(scratchDeclickSamplesLeft_) / declickSamplesTotal);
+            scratchDeclickGain_ = std::clamp(fracDone, 0.0f, 1.0f);
+            --scratchDeclickSamplesLeft_;
+        } else {
+            scratchDeclickGain_ = 1.0f;
+        }
+
+        // Seamless phase-preserving loop wrap (only during forward non-scratch playback).
+        if (!scratchActive && !actionActive && loopActive && loopLength > 32.0 && pos >= loopEnd) {
             const double excess = std::fmod(pos - loopStart, loopLength);
             pos = loopStart + std::max(0.0, excess);
         }
 
-        if (pos >= static_cast<double>(maxIndex)) {
+        // Clamp playhead safely within [0, maxIndex] for both forward & reverse.
+        if (pos < 0.0) {
+            pos = 0.0;
+        } else if (pos >= static_cast<double>(maxIndex)) {
             pos = static_cast<double>(maxIndex);
-            if (!stillDecoding) {
+            if (!stillDecoding && !scratchActive && !actionActive && !releaseRampActive) {
                 playing_.store(false, std::memory_order_release);
+                break;
             }
-            break;
         }
 
+        // 4-point cubic Hermite interpolation (click-free in forward & reverse).
         const int64_t idx0 = static_cast<int64_t>(pos);
+        const int64_t idxM1 = (idx0 > 0) ? (idx0 - 1) : 0;
         const int64_t idx1 = (idx0 < maxIndex) ? (idx0 + 1) : maxIndex;
+        const int64_t idx2 = (idx0 + 2 <= maxIndex) ? (idx0 + 2) : maxIndex;
         const float frac = static_cast<float>(pos - static_cast<double>(idx0));
 
-        const int64_t base0 = idx0 * 2;
-        const int64_t base1 = idx1 * 2;
-        float sampleL = (pcm[base0] + (pcm[base1] - pcm[base0]) * frac) * smoothedGain_;
-        float sampleR = (pcm[base0 + 1] + (pcm[base1 + 1] - pcm[base0 + 1]) * frac) * smoothedGain_;
+        const int64_t bM1 = idxM1 * 2;
+        const int64_t b0 = idx0 * 2;
+        const int64_t b1 = idx1 * 2;
+        const int64_t b2 = idx2 * 2;
+        float sampleL = cubicHermite(pcm[bM1], pcm[b0], pcm[b1], pcm[b2], frac) * smoothedGain_;
+        float sampleR = cubicHermite(pcm[bM1 + 1], pcm[b0 + 1], pcm[b1 + 1], pcm[b2 + 1], frac) * smoothedGain_;
+
+        // Apply scratch fader/hold/de-click envelope right after interpolation so reverb/echo tails stay smooth.
+        const float env = scratchGateGain_ * scratchDeclickGain_;
+        sampleL *= env;
+        sampleR *= env;
 
         // Stem EQ approximations (no-op when all 4 stems enabled).
         stemBassCut_.processStereo(sampleL, sampleR);
@@ -573,12 +917,40 @@ void Deck::processAdd(
             cueR[i] += deckR;
         }
 
-        const double step = static_cast<double>(smoothedRate_ * tapeStopMult_) * srRatio;
-        pos += step;
+        const double step = static_cast<double>(effectiveRate) * srRatio;
+        pos = std::clamp(pos + step, 0.0, static_cast<double>(maxIndex));
         if (slipActive && slipWasPlaying) {
             ghost = std::min(static_cast<double>(maxIndex), ghost + static_cast<double>(smoothedRate_) * srRatio);
         } else {
             ghost = pos;
+        }
+
+        if (finishAction) {
+            scratchActionMode_.store(kScratchNone, std::memory_order_release);
+            slipScratching_.store(false, std::memory_order_release);
+            if (slipEnabled_.load(std::memory_order_acquire)) {
+                const double g = std::clamp(ghost, 0.0, static_cast<double>(maxIndex));
+                pos = g;
+                slipActive_.store(false, std::memory_order_release);
+                scratchDeclickSamplesLeft_ = std::max<int32_t>(1, static_cast<int32_t>(sr * 0.004f));
+                if (actionWasPlaying_.load(std::memory_order_acquire)) {
+                    playing_.store(true, std::memory_order_release);
+                    scratchWasPlaying_.store(true, std::memory_order_release);
+                    scratchReleaseRampActive_.store(true, std::memory_order_release);
+                }
+            } else if (stopDeckAfterBlock) {
+                playing_.store(false, std::memory_order_release);
+            }
+            break;
+        }
+
+        if (finishRelease) {
+            scratchReleaseRampActive_.store(false, std::memory_order_release);
+            releaseRampStarted_ = false;
+            if (stopDeckAfterBlock) {
+                playing_.store(false, std::memory_order_release);
+                break;
+            }
         }
     }
 
@@ -615,9 +987,16 @@ DeckTelemetry Deck::getTelemetryAndDecayPeaks() const noexcept {
         t.progressFraction = static_cast<float>(std::clamp(pos / maxF, 0.0, 1.0));
         t.ghostProgressFraction = static_cast<float>(std::clamp(ghost / maxF, 0.0, 1.0));
         t.slipDiverged = (slipAct && std::fabs(ghost - pos) > static_cast<double>(sr) * 0.03) ? 1.0f : 0.0f;
+        // Exact artwork angle locked directly to audio playhead position (33 1/3 RPM = 200 deg/sec).
+        double angle = std::fmod((pos / static_cast<double>(sr)) * static_cast<double>(kVinylDegPerSec), 360.0);
+        if (angle < 0.0) angle += 360.0;
+        t.platterAngleDeg = static_cast<float>(angle);
     }
 
     t.isPlaying = playing_.load(std::memory_order_acquire) ? 1.0f : 0.0f;
+    t.touchToSoundMs = lastTouchToSoundMs_.load(std::memory_order_acquire);
+    t.scratchActionMode = static_cast<float>(scratchActionMode_.load(std::memory_order_acquire));
+    t.scratchHeldSilent = scratchHeldSilent_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
 
     const float pL = peakL_.exchange(0.0f, std::memory_order_relaxed);
     const float pR = peakR_.exchange(0.0f, std::memory_order_relaxed);

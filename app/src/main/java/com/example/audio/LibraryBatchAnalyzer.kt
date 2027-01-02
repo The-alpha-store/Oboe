@@ -1,11 +1,13 @@
 package com.example.audio
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import com.example.data.LibraryRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +69,9 @@ class LibraryBatchAnalyzer(
       totalCount = total,
     )
 
+    // Reuse one compact ~6 MB scratch buffer across the entire batch pass to avoid GC churn.
+    val scratchOutBuf = FloatArray(MAX_ANALYZE_SEC * TARGET_SAMPLE_RATE * 2)
+
     for (track in pendingBatch) {
       if (cancelRequested) break
 
@@ -91,7 +96,7 @@ class LibraryBatchAnalyzer(
 
       val uri = runCatching { Uri.parse(track.uri) }.getOrNull()
       if (uri != null) {
-        val snippet = decodeAnalysisSnippet(context, uri)
+        val snippet = decodeAnalysisSnippet(context, uri, scratchOutBuf)
         if (snippet != null && !cancelRequested && !isPlaybackActive()) {
           val res = engine.analyzeTrack(snippet.pcmStereo, snippet.frameCount, snippet.sampleRate)
           repository.saveAnalysis(
@@ -140,15 +145,29 @@ class LibraryBatchAnalyzer(
 
   private data class PcmSnippet(val pcmStereo: FloatArray, val frameCount: Long, val sampleRate: Int)
 
+  private companion object {
+    const val MAX_ANALYZE_SEC = 65
+    const val TARGET_SAMPLE_RATE = 11025
+  }
+
   /**
-   * Decodes up to ~90s (first 90s for short tracks, or full-track sparse RMS + body for long tracks)
-   * into a compact stereo float buffer capped at ~2.5 MB of memory.
+   * Decodes up to ~65s into the caller's reusable downsampled stereo float buffer (~6 MB total).
+   * Uses [AudioDecoder.openExtractorDataSource] for reliable SAF/MediaStore/SD card access.
    */
-  private fun decodeAnalysisSnippet(context: Context, uri: Uri): PcmSnippet? {
-    val extractor = MediaExtractor()
+  private fun decodeAnalysisSnippet(
+    context: Context,
+    uri: Uri,
+    outBuf: FloatArray,
+  ): PcmSnippet? {
+    var extractor: MediaExtractor? = null
+    var afd: AssetFileDescriptor? = null
+    var pfd: ParcelFileDescriptor? = null
     var codec: MediaCodec? = null
     return try {
-      extractor.setDataSource(context, uri, null)
+      val opened = AudioDecoder.openExtractorDataSource(context, uri)
+      extractor = opened.first
+      afd = opened.second
+      pfd = opened.third
       var audioTrack = -1
       var format: MediaFormat? = null
       for (i in 0 until extractor.trackCount) {
@@ -165,8 +184,7 @@ class LibraryBatchAnalyzer(
       val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
       val durationUs =
         if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
-      // Seek ~12s in for typical tracks (> 60s) so BPM/key hits the main body instead of silent intro.
-      val maxAnalyzeSec = 65
+      // Seek ~12s in for typical tracks (> 65s) so BPM/key hits the main body instead of silent intro.
       var srcRate =
         if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
       var channels =
@@ -179,12 +197,11 @@ class LibraryBatchAnalyzer(
       codec.configure(format, null, null, 0)
       codec.start()
 
-      // Downsample by stride to ~11-12kHz so 65s stereo uses only ~1.5M floats (~6MB) temporarily.
-      val targetRate = 11025
+      // Downsample by stride to ~11-12kHz inside the shared scratch buffer.
+      val targetRate = TARGET_SAMPLE_RATE
       var stride = (srcRate / targetRate).coerceAtLeast(1)
       var outRate = srcRate / stride
-      val maxFrames = maxAnalyzeSec * targetRate
-      val outBuf = FloatArray(maxFrames * 2)
+      val maxFrames = (outBuf.size / 2).coerceAtMost(MAX_ANALYZE_SEC * targetRate)
       var outFrames = 0
       var strideAcc = 0
 
@@ -199,19 +216,20 @@ class LibraryBatchAnalyzer(
         }
 
       while (!outputDone && outFrames < maxFrames && !cancelRequested && !isPlaybackActive()) {
-        if (!inputDone) {
+        while (!inputDone) {
           val inIdx = codec.dequeueInputBuffer(0L)
-          if (inIdx >= 0) {
-            val inBuf = codec.getInputBuffer(inIdx)
-            if (inBuf != null) {
-              val read = extractor.readSampleData(inBuf, 0)
-              if (read < 0) {
-                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                inputDone = true
-              } else {
-                codec.queueInputBuffer(inIdx, 0, read, extractor.sampleTime, 0)
-                extractor.advance()
-              }
+          if (inIdx < 0) break
+          val inBuf = codec.getInputBuffer(inIdx)
+          if (inBuf != null) {
+            val read = extractor.readSampleData(inBuf, 0)
+            if (read < 0) {
+              codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+              inputDone = true
+            } else if (read == 0) {
+              extractor.advance()
+            } else {
+              codec.queueInputBuffer(inIdx, 0, read, extractor.sampleTime.coerceAtLeast(0L), 0)
+              extractor.advance()
             }
           }
         }
@@ -277,7 +295,9 @@ class LibraryBatchAnalyzer(
     } finally {
       runCatching { codec?.stop() }
       runCatching { codec?.release() }
-      runCatching { extractor.release() }
+      runCatching { extractor?.release() }
+      runCatching { afd?.close() }
+      runCatching { pfd?.close() }
     }
   }
 }

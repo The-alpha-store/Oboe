@@ -97,6 +97,14 @@ public:
     void setSlipScratching(int32_t deckIndex, bool active) noexcept;
     void setSlipHotCueHeld(int32_t deckIndex, bool held, double targetMs) noexcept;
 
+    // Vinyl Scratch Engine (Stage 3, lock-free atomics).
+    void setScratchActive(int32_t deckIndex, bool active, int64_t eventUptimeNs) noexcept;
+    void setScratchVelocity(int32_t deckIndex, float rate, int64_t eventUptimeNs) noexcept;
+    void setOuterRingNudge(int32_t deckIndex, float rateDelta) noexcept;
+    void triggerBackspin(int32_t deckIndex) noexcept;
+    void triggerBrake(int32_t deckIndex) noexcept;
+    void setScratchPattern(int32_t deckIndex, int32_t mode, float bpm) noexcept;
+
     // Polyphonic One-Shot Sampler (8 pads, routed into post-crossfader master mix).
     void loadSample(int32_t padIndex, std::vector<float>&& pcmStereo, int64_t frameCount, int32_t sampleRate);
     void triggerSamplePad(int32_t padIndex) noexcept;
@@ -163,6 +171,7 @@ private:
     }
 
     mutable std::mutex controlMutex_;
+    std::array<std::mutex, kDeckCount> loadMutex_;
     std::shared_ptr<oboe::AudioStream> stream_;
     std::vector<RetiredBuffer> retiredBuffers_;
 
@@ -175,6 +184,7 @@ private:
     std::atomic<float> masterVolume_{0.85f};
     std::atomic<int32_t> engineSampleRate_{48000};
 
+    std::atomic<bool> shuttingDown_{false};
     std::atomic<bool> streamRunning_{false};
     std::atomic<bool> inCallback_{false};
     std::atomic<uint64_t> callbackEpoch_{0};

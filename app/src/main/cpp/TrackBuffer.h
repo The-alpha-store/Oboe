@@ -16,7 +16,7 @@ namespace decklab {
  */
 struct TrackBuffer {
     std::vector<float> samples; // Interleaved stereo: [L0, R0, L1, R1, ...]
-    int64_t frameCount = 0;
+    std::atomic<int64_t> frameCount{0};
     std::atomic<int64_t> availableFrames{0};
     int32_t sampleRate = 48000;
     mutable std::atomic<int32_t> analysisReaders{0};
@@ -33,6 +33,10 @@ struct DeckTelemetry {
     float rmsR = 0.0f;
     float ghostProgressFraction = 0.0f;
     float slipDiverged = 0.0f;
+    float platterAngleDeg = 0.0f;
+    float touchToSoundMs = -1.0f;
+    float scratchActionMode = 0.0f;
+    float scratchHeldSilent = 0.0f;
 };
 
 } // namespace decklab

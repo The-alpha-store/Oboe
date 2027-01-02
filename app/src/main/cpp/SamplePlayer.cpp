@@ -14,7 +14,7 @@ TrackBuffer* makeSubDrop() {
     constexpr int64_t frames = static_cast<int64_t>(kDefaultSr * 1.35f);
     auto* buf = new TrackBuffer();
     buf->sampleRate = kDefaultSr;
-    buf->frameCount = frames;
+    buf->frameCount.store(frames, std::memory_order_release);
     buf->samples.resize(static_cast<size_t>(frames) * 2);
 
     double phase = 0.0;
@@ -38,7 +38,7 @@ TrackBuffer* makeNoiseRiser() {
     constexpr int64_t frames = static_cast<int64_t>(kDefaultSr * 1.60f);
     auto* buf = new TrackBuffer();
     buf->sampleRate = kDefaultSr;
-    buf->frameCount = frames;
+    buf->frameCount.store(frames, std::memory_order_release);
     buf->samples.resize(static_cast<size_t>(frames) * 2);
 
     std::mt19937 rng(0xD3C41ABu);
@@ -72,7 +72,7 @@ TrackBuffer* makeCrispKick() {
     constexpr int64_t frames = static_cast<int64_t>(kDefaultSr * 0.36f);
     auto* buf = new TrackBuffer();
     buf->sampleRate = kDefaultSr;
-    buf->frameCount = frames;
+    buf->frameCount.store(frames, std::memory_order_release);
     buf->samples.resize(static_cast<size_t>(frames) * 2);
 
     std::mt19937 rng(0x12349876u);
@@ -99,7 +99,7 @@ TrackBuffer* makeClapSnare() {
     constexpr int64_t frames = static_cast<int64_t>(kDefaultSr * 0.28f);
     auto* buf = new TrackBuffer();
     buf->sampleRate = kDefaultSr;
-    buf->frameCount = frames;
+    buf->frameCount.store(frames, std::memory_order_release);
     buf->samples.resize(static_cast<size_t>(frames) * 2);
 
     std::mt19937 rng(0xC1A95A1Eu);
@@ -189,7 +189,7 @@ void SamplePlayer::processAdd(
         if (pending != consumedTriggers_[p]) {
             consumedTriggers_[p] = pending;
             const TrackBuffer* buf = padBuffers_[p].load(std::memory_order_acquire);
-            if (buf != nullptr && buf->frameCount > 1) {
+            if (buf != nullptr && buf->frameCount.load(std::memory_order_acquire) > 1) {
                 // Prefer reusing an inactive slot; otherwise retrigger oldest voice.
                 int32_t chosen = 0;
                 double maxPos = -1.0;
@@ -247,7 +247,7 @@ void SamplePlayer::processAdd(
             if (!voice.active || voice.buffer == nullptr) continue;
 
             const TrackBuffer* buf = voice.buffer;
-            const int64_t maxIndex = buf->frameCount - 1;
+            const int64_t maxIndex = buf->frameCount.load(std::memory_order_acquire) - 1;
             if (voice.positionFrames >= static_cast<double>(maxIndex)) {
                 voice.active = false;
                 voice.buffer = nullptr;
