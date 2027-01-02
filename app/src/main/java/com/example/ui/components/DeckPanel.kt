@@ -6,7 +6,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +54,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -64,7 +69,6 @@ import com.example.ui.theme.CueBlue
 import com.example.ui.theme.CueCyan
 import com.example.ui.theme.CuePurple
 import com.example.ui.theme.CueRed
-import com.example.ui.theme.DeckSurfaceRaised
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.HairlineSubtle
 import com.example.ui.theme.MeterGreen
@@ -73,8 +77,11 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import java.util.Locale
+import kotlin.math.abs
 
 private val PAD_COLORS = listOf(CueCyan, CueBlue, CueRed, CuePurple)
+private val AUTO_LOOP_ROW_1 = listOf(0.125f to "1/8", 0.25f to "1/4", 0.5f to "1/2", 1f to "1")
+private val AUTO_LOOP_ROW_2 = listOf(2f to "2", 4f to "4", 8f to "8", 16f to "16")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -97,7 +104,7 @@ fun DeckPanel(
   onHotCueLongPress: (Int) -> Unit,
   onLoopIn: () -> Unit,
   onLoopOut: () -> Unit,
-  onAutoLoop: (Int) -> Unit,
+  onAutoLoop: (Float) -> Unit,
   onExitLoop: () -> Unit,
   onToggleStem: (String) -> Unit,
   onToggleSlip: () -> Unit = {},
@@ -107,6 +114,8 @@ fun DeckPanel(
   onSplitStems: () -> Unit = {},
   onPitchBend: (Float) -> Unit = {},
   onSeekFraction: (Float) -> Unit = {},
+  onEditBpmClick: () -> Unit = {},
+  onToggleKeyLock: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val deckTag = if (state.deckIndex == 0) "deck_a" else "deck_b"
@@ -136,126 +145,150 @@ fun DeckPanel(
           color = if (state.isPlaying) accentColor.copy(alpha = 0.58f) else HairlineBorder,
           shape = RoundedCornerShape(10.dp),
         )
-        .padding(horizontal = 8.dp, vertical = 5.dp),
-    verticalArrangement = Arrangement.spacedBy(3.dp),
+        .padding(horizontal = 6.dp, vertical = 4.dp),
+    verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
-    // Backlit recessed Deck LCD Display Strip (title, timecode, BPM/Key, tappable overview waveform)
+    // Top backlit Deck LCD Strip: scrolling title, elapsed/total time, editable BPM, overview strip with hot cues & loop span
     DeckLcdStrip(
       state = state,
       accentColor = accentColor,
+      deckTag = deckTag,
       onSeekFraction = onSeekFraction,
       onLoadClick = onLoadClick,
+      onEditBpmClick = onEditBpmClick,
     )
 
-    // Upper section: Badge + Turntable Platter (with 3D perspective tilt) + Vertical Pitch fader
+    // Main Deck Area: Slim side toggles | MAXIMIZED Turntable Platter | Long Tempo Fader + Pitch Bend
     Row(
       modifier = Modifier.weight(1f).fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-      // Deck badge & quick load tap with subtle ambient glow ring.
+      // Left slim utility rail: Load badge, KEY lock, SLIP, PFL, Stems quick-toggle
       Column(
-        modifier = Modifier.fillMaxHeight().width(38.dp),
+        modifier = Modifier.fillMaxHeight().width(42.dp),
         verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        Box(
-          contentAlignment = Alignment.Center,
-          modifier =
-            Modifier.size(36.dp)
-              .background(
-                brush = Brush.radialGradient(listOf(accentColor.copy(alpha = 0.34f), Color.Transparent)),
-                shape = CircleShape,
-              ),
-        ) {
-          Surface(
-            onClick = onLoadClick,
-            shape = CircleShape,
-            color = accentContainer,
-            border = BorderStroke(1.5.dp, accentColor),
-            modifier = Modifier.size(31.dp).testTag("${deckTag}_load_button"),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Text(
-                text = state.label,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
-                color = accentColor,
-              )
-            }
-          }
-        }
-
-        // Compact Slip Mode toggle pill right below deck badge.
         Surface(
-          onClick = onToggleSlip,
-          shape = RoundedCornerShape(4.dp),
-          color = if (state.slipEnabled) accentColor else ControlWell,
-          border =
-            BorderStroke(
-              0.8.dp,
-              if (state.slipEnabled) accentColor else HairlineSubtle,
-            ),
-          modifier = Modifier.width(34.dp).height(18.dp).testTag("${deckTag}_slip_button"),
+          onClick = onLoadClick,
+          shape = CircleShape,
+          color = accentContainer,
+          border = BorderStroke(1.5.dp, accentColor),
+          modifier = Modifier.minimumInteractiveComponentSize().size(30.dp).testTag("${deckTag}_load_button"),
         ) {
           Box(contentAlignment = Alignment.Center) {
             Text(
-              text = "SLIP",
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, letterSpacing = 0.2.sp),
-              color = if (state.slipEnabled) ConsoleBackground else TextMuted,
-              maxLines = 1,
+              text = state.label,
+              style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp),
+              color = accentColor,
             )
           }
         }
 
-        // Headphone pre-cue (PFL) toggle for split-audio monitoring.
-        Surface(
-          onClick = onToggleHeadphoneCue,
-          shape = RoundedCornerShape(4.dp),
-          color = if (state.headphoneCue) accentColor.copy(alpha = 0.9f) else ControlWell,
-          border =
-            BorderStroke(
-              0.8.dp,
-              if (state.headphoneCue) accentColor else HairlineSubtle,
-            ),
-          modifier = Modifier.width(34.dp).height(20.dp).testTag("${deckTag}_pfl_button"),
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = Icons.Filled.Headphones,
-              contentDescription = "Headphone cue",
-              tint = if (state.headphoneCue) ConsoleBackground else TextSecondary,
-              modifier = Modifier.size(12.dp),
-            )
+          Surface(
+            onClick = onToggleKeyLock,
+            shape = RoundedCornerShape(4.dp),
+            color =
+              when {
+                state.keyLockEnabled -> accentColor
+                state.keyLockAvailable -> ControlWell
+                else -> Color(0xFF0A0D12)
+              },
+            border =
+              BorderStroke(
+                0.8.dp,
+                when {
+                  state.keyLockEnabled -> accentColor
+                  state.keyLockAvailable -> HairlineBorder
+                  else -> HairlineSubtle
+                },
+              ),
+            modifier = Modifier.width(38.dp).height(19.dp).testTag("${deckTag}_key_lock_button"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.Center,
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Lock,
+                contentDescription = "Key lock",
+                tint =
+                  when {
+                    state.keyLockEnabled -> ConsoleBackground
+                    state.keyLockAvailable -> TextSecondary
+                    else -> TextMuted.copy(alpha = 0.45f)
+                  },
+                modifier = Modifier.size(8.dp),
+              )
+              Spacer(Modifier.width(1.5.dp))
+              Text(
+                text = "KEY",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp),
+                color =
+                  when {
+                    state.keyLockEnabled -> ConsoleBackground
+                    state.keyLockAvailable -> TextSecondary
+                    else -> TextMuted.copy(alpha = 0.55f)
+                  },
+                maxLines = 1,
+              )
+            }
           }
-        }
 
-        // Compact deck status label
-        if (state.isAnalyzing) {
-          Text(
-            text = "ANLZ",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp),
-            color = accentColor,
-          )
-        } else if (state.isLoading) {
-          Text(
-            text = "LOAD",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp),
-            color = accentColor,
-          )
-        } else if (state.slipDiverged) {
-          Text(
-            text = "GHOST",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.sp),
-            color = accentColor,
-          )
+          Surface(
+            onClick = onToggleSlip,
+            shape = RoundedCornerShape(4.dp),
+            color = if (state.slipEnabled) accentColor else ControlWell,
+            border = BorderStroke(0.8.dp, if (state.slipEnabled) accentColor else HairlineSubtle),
+            modifier = Modifier.width(38.dp).height(19.dp).testTag("${deckTag}_slip_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Text(
+                text = "SLIP",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp),
+                color = if (state.slipEnabled) ConsoleBackground else TextMuted,
+                maxLines = 1,
+              )
+            }
+          }
+
+          Surface(
+            onClick = onToggleHeadphoneCue,
+            shape = RoundedCornerShape(4.dp),
+            color = if (state.headphoneCue) accentColor.copy(alpha = 0.9f) else ControlWell,
+            border = BorderStroke(0.8.dp, if (state.headphoneCue) accentColor else HairlineSubtle),
+            modifier = Modifier.width(38.dp).height(20.dp).testTag("${deckTag}_pfl_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Filled.Headphones,
+                contentDescription = "Headphone cue",
+                tint = if (state.headphoneCue) ConsoleBackground else TextSecondary,
+                modifier = Modifier.size(12.dp),
+              )
+            }
+          }
+
+          // Compact status indicator
+          when {
+            state.isAnalyzing -> Text("ANLZ", style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.sp), color = accentColor)
+            state.isLoading -> Text("LOAD", style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.sp), color = accentColor)
+            state.slipDiverged -> Text("GHOST", style = MaterialTheme.typography.labelSmall.copy(fontSize = 5.8.sp), color = accentColor)
+            else -> Spacer(Modifier.height(6.dp))
+          }
         }
       }
 
-      // Main procedural grooved vinyl platter with optional 3D tilt
+      // Maximized full-art turntable platter (largest element on screen)
       Box(
         modifier =
           Modifier.weight(1f)
             .fillMaxHeight()
-            .padding(horizontal = 2.dp)
             .graphicsLayer {
               rotationX = tiltX
               scaleX = tiltScale
@@ -271,21 +304,16 @@ fun DeckPanel(
           onScratchRotateDegrees = onScratchRotateDegrees,
           onScratchEnd = onScratchEnd,
           testTag = "${deckTag}_platter",
-          modifier = Modifier.fillMaxHeight(0.96f),
+          modifier = Modifier.fillMaxHeight(0.99f),
         )
       }
 
-      // Side vertical Pitch slider with live +/- % readout
+      // Long Tempo Fader + Pitch Bend (+/-)
       Column(
-        modifier = Modifier.fillMaxHeight().width(42.dp),
+        modifier = Modifier.fillMaxHeight().width(44.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
       ) {
-        Text(
-          text = "PITCH",
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp),
-          color = TextMuted,
-        )
         PitchBendButton(
           symbol = "+",
           active = state.pitchBendDelta > 0.001f,
@@ -301,9 +329,9 @@ fun DeckPanel(
           defaultValue = 1.0f,
           accentColor = accentColor,
           invert = false,
-          tickCount = 9,
+          tickCount = 11,
           testTag = "${deckTag}_pitch_slider",
-          modifier = Modifier.weight(1f).width(32.dp),
+          modifier = Modifier.weight(1f).width(40.dp),
         )
         PitchBendButton(
           symbol = "−",
@@ -318,36 +346,34 @@ fun DeckPanel(
           modifier =
             Modifier.clip(RoundedCornerShape(3.dp))
               .background(Color(0xFF0A0D12))
-              .border(0.6.dp, if (kotlin.math.abs(pct) < 0.05f) HairlineSubtle else accentColor.copy(alpha = 0.6f), RoundedCornerShape(3.dp))
+              .border(0.6.dp, if (abs(pct) < 0.05f) HairlineSubtle else accentColor.copy(alpha = 0.6f), RoundedCornerShape(3.dp))
               .padding(horizontal = 3.dp, vertical = 1.dp),
         ) {
           Text(
             text = String.format(Locale.US, "%s%.1f%%", if (pct >= 0f) "+" else "", pct),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.8.sp),
-            color = if (kotlin.math.abs(pct) < 0.05f) TextSecondary else accentColor,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp),
+            color = if (abs(pct) < 0.05f) TextSecondary else accentColor,
             maxLines = 1,
           )
         }
       }
     }
 
-    Spacer(modifier = Modifier.height(5.dp))
-
-    // Bottom performance pad bank: [SYNC/CUE/PLAY] | [HOT CUE 1-4 + IN/OUT/<< >>] | [LOOP 1-8 + STEMS]
+    // Bottom performance deck strip: [Transport] | [Hot Cue 1-4 / IN OUT << >>] | [Loops 1/8..16] | [Micro Stems]
     Row(
-      modifier = Modifier.fillMaxWidth().height(74.dp),
-      horizontalArrangement = Arrangement.spacedBy(5.dp),
+      modifier = Modifier.fillMaxWidth().height(64.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
       verticalAlignment = Alignment.Bottom,
     ) {
-      // Transport cluster: SYNC, CUE, PLAY/PAUSE
+      // Transport cluster: SYNC + CUE + PLAY/PAUSE
       Column(
-        modifier = Modifier.width(74.dp).fillMaxHeight(),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = Modifier.width(72.dp).fillMaxHeight(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
         Surface(
           onClick = onSyncClick,
           enabled = canSync,
-          shape = RoundedCornerShape(5.dp),
+          shape = RoundedCornerShape(4.dp),
           color =
             when {
               state.isSynced -> accentColor
@@ -381,7 +407,7 @@ fun DeckPanel(
 
         Row(
           modifier = Modifier.fillMaxWidth().weight(1f),
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          horizontalArrangement = Arrangement.spacedBy(3.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           HardwareRingButton(
@@ -394,7 +420,7 @@ fun DeckPanel(
           ) {
             Text(
               text = "CUE",
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.8.sp, letterSpacing = 0.2.sp),
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.4.sp, letterSpacing = 0.2.sp),
               color = if (state.isLoaded) Color.White else TextSecondary,
               maxLines = 1,
             )
@@ -423,20 +449,14 @@ fun DeckPanel(
         }
       }
 
-      // Hot Cues (1-4) + Loop IN/OUT + Beat Nudge << >>
+      // Hot Cues (1-4) + Loop IN/OUT + Nudge << >>
       Column(
-        modifier = Modifier.weight(1.15f).fillMaxHeight(),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = Modifier.weight(1.06f).fillMaxHeight(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        Text(
-          text = "HOT CUE",
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, lineHeight = 8.sp),
-          color = TextMuted,
-          modifier = Modifier.padding(start = 2.dp),
-        )
         Row(
           modifier = Modifier.fillMaxWidth().weight(1f),
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
+          horizontalArrangement = Arrangement.spacedBy(2.5.dp),
         ) {
           for (slot in 1..4) {
             val cue = state.hotCueForSlot(slot)
@@ -463,20 +483,17 @@ fun DeckPanel(
               modifier =
                 Modifier.weight(1f)
                   .fillMaxHeight()
-                  .clip(RoundedCornerShape(5.dp))
+                  .clip(RoundedCornerShape(4.dp))
                   .background(
                     Brush.verticalGradient(
-                      if (isSet) {
-                        listOf(padColor.copy(alpha = 0.34f), padColor.copy(alpha = 0.16f))
-                      } else {
-                        listOf(Color(0xFF1A202A), Color(0xFF0D1117))
-                      }
+                      if (isSet) listOf(padColor.copy(alpha = 0.36f), padColor.copy(alpha = 0.16f))
+                      else listOf(Color(0xFF1A202A), Color(0xFF0D1117))
                     )
                   )
                   .border(
-                    width = if (isSet) 1.3.dp else 1.dp,
-                    color = if (isSet) padColor else padColor.copy(alpha = 0.58f),
-                    shape = RoundedCornerShape(5.dp),
+                    width = if (isSet) 1.2.dp else 0.9.dp,
+                    color = if (isSet) padColor else padColor.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(4.dp),
                   )
                   .then(padModifier)
                   .testTag("${deckTag}_hot_cue_$slot"),
@@ -484,7 +501,7 @@ fun DeckPanel(
             ) {
               Text(
                 text = "$slot",
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
                 color = if (isSet) Color.White else padColor.copy(alpha = 0.9f),
               )
             }
@@ -492,8 +509,8 @@ fun DeckPanel(
         }
 
         Row(
-          modifier = Modifier.fillMaxWidth().weight(0.9f),
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
+          modifier = Modifier.fillMaxWidth().weight(0.95f),
+          horizontalArrangement = Arrangement.spacedBy(2.5.dp),
         ) {
           SmallPad(
             text = "IN",
@@ -501,7 +518,7 @@ fun DeckPanel(
             activeColor = MeterYellow,
             enabled = state.isLoaded,
             onClick = onLoopIn,
-            modifier = Modifier.weight(1f).fillMaxHeight(),
+            modifier = Modifier.weight(1f).fillMaxHeight().testTag("${deckTag}_loop_in"),
           )
           SmallPad(
             text = if (state.isLoopActive) "EXIT" else "OUT",
@@ -509,15 +526,15 @@ fun DeckPanel(
             activeColor = MeterGreen,
             enabled = state.isLoaded && (state.loopInMs != null || state.isLoopActive),
             onClick = { if (state.isLoopActive) onExitLoop() else onLoopOut() },
-            modifier = Modifier.weight(1f).fillMaxHeight(),
+            modifier = Modifier.weight(1f).fillMaxHeight().testTag("${deckTag}_loop_out"),
           )
           Surface(
             onClick = { onNudgeMs(-250.0) },
             enabled = state.isLoaded,
-            shape = RoundedCornerShape(5.dp),
+            shape = RoundedCornerShape(4.dp),
             color = ControlWell,
             border = BorderStroke(0.8.dp, HairlineBorder),
-            modifier = Modifier.weight(0.9f).fillMaxHeight(),
+            modifier = Modifier.weight(0.85f).fillMaxHeight(),
           ) {
             Box(contentAlignment = Alignment.Center) {
               Icon(Icons.Filled.FastRewind, contentDescription = "Nudge back", tint = TextSecondary, modifier = Modifier.size(13.dp))
@@ -526,10 +543,10 @@ fun DeckPanel(
           Surface(
             onClick = { onNudgeMs(250.0) },
             enabled = state.isLoaded,
-            shape = RoundedCornerShape(5.dp),
+            shape = RoundedCornerShape(4.dp),
             color = ControlWell,
             border = BorderStroke(0.8.dp, HairlineBorder),
-            modifier = Modifier.weight(0.9f).fillMaxHeight(),
+            modifier = Modifier.weight(0.85f).fillMaxHeight(),
           ) {
             Box(contentAlignment = Alignment.Center) {
               Icon(Icons.Filled.FastForward, contentDescription = "Nudge forward", tint = TextSecondary, modifier = Modifier.size(13.dp))
@@ -538,80 +555,92 @@ fun DeckPanel(
         }
       }
 
-      // Auto-Loops (1, 2, 4, 8) + Stems toggle pills (Vocals, Drums, Bass, Melody)
+      // Auto-Loops: 1/8, 1/4, 1/2, 1  /  2, 4, 8, 16
       Column(
-        modifier = Modifier.weight(1.1f).fillMaxHeight(),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = Modifier.weight(1.12f).fillMaxHeight(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.fillMaxWidth().weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-          Text(
-            text = "LOOP",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, lineHeight = 8.sp),
-            color = TextMuted,
-          )
-          Surface(
-            onClick = onSplitStems,
-            enabled = state.isLoaded && !state.isSplittingStems,
-            shape = RoundedCornerShape(3.dp),
-            color = if (state.stemsMlReady) accentColor.copy(alpha = 0.22f) else ControlWell,
-            border =
-              BorderStroke(
-                0.6.dp,
-                if (state.stemsMlReady || state.isSplittingStems) accentColor else HairlineSubtle,
-              ),
-            modifier = Modifier.height(12.dp).testTag("${deckTag}_stems_split_button"),
+          AUTO_LOOP_ROW_1.forEach { (beats, label) ->
+            val active = state.isLoopActive && state.activeLoopBeats == beats
+            SmallPad(
+              text = label,
+              active = active,
+              activeColor = accentColor,
+              enabled = state.isLoaded && state.bpm != null,
+              onClick = { onAutoLoop(beats) },
+              modifier = Modifier.weight(1f).fillMaxHeight().testTag("${deckTag}_loop_$label"),
+            )
+          }
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth().weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          AUTO_LOOP_ROW_2.forEach { (beats, label) ->
+            val active = state.isLoopActive && state.activeLoopBeats == beats
+            SmallPad(
+              text = label,
+              active = active,
+              activeColor = accentColor,
+              enabled = state.isLoaded && state.bpm != null,
+              onClick = { onAutoLoop(beats) },
+              modifier = Modifier.weight(1f).fillMaxHeight().testTag("${deckTag}_loop_$label"),
+            )
+          }
+        }
+      }
+
+      // Compact Stems column (V / D / B / M + split)
+      Column(
+        modifier = Modifier.width(34.dp).fillMaxHeight(),
+        verticalArrangement = Arrangement.spacedBy(1.5.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+        ) {
+          StemPill("V", state.stemVocals, accentColor, { onToggleStem("vocals") }, Modifier.weight(1f).fillMaxHeight())
+          StemPill("D", state.stemDrums, accentColor, { onToggleStem("drums") }, Modifier.weight(1f).fillMaxHeight())
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth().weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+        ) {
+          StemPill("B", state.stemBass, accentColor, { onToggleStem("bass") }, Modifier.weight(1f).fillMaxHeight())
+          StemPill("M", state.stemMelody, accentColor, { onToggleStem("melody") }, Modifier.weight(1f).fillMaxHeight())
+        }
+        Surface(
+          onClick = onSplitStems,
+          enabled = state.isLoaded && !state.isSplittingStems,
+          shape = RoundedCornerShape(3.dp),
+          color = if (state.stemsMlReady) accentColor.copy(alpha = 0.22f) else ControlWell,
+          border = BorderStroke(0.6.dp, if (state.stemsMlReady || state.isSplittingStems) accentColor else HairlineSubtle),
+          modifier = Modifier.fillMaxWidth().height(13.dp).testTag("${deckTag}_stems_split_button"),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
           ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-              if (state.isSplittingStems) {
-                CircularProgressIndicator(
-                  progress = { state.stemSplitProgress.coerceIn(0.05f, 1f) },
-                  color = accentColor,
-                  strokeWidth = 1.2.dp,
-                  modifier = Modifier.size(8.dp),
-                )
-              }
+            if (state.isSplittingStems) {
+              CircularProgressIndicator(
+                progress = { state.stemSplitProgress.coerceIn(0.05f, 1f) },
+                color = accentColor,
+                strokeWidth = 1.dp,
+                modifier = Modifier.size(7.dp),
+              )
+            } else {
               Text(
-                text = if (state.stemsMlReady) "ML STEMS" else "STEMS",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 5.5.sp, lineHeight = 7.sp),
+                text = if (state.stemsMlReady) "ML" else "STM",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 5.4.sp, lineHeight = 6.sp),
                 color = if (state.isLoaded) accentColor else TextMuted.copy(alpha = 0.5f),
                 maxLines = 1,
               )
             }
           }
-        }
-        Row(
-          modifier = Modifier.fillMaxWidth().weight(1f),
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-          for (beats in listOf(1, 2, 4, 8)) {
-            val active = state.isLoopActive && state.activeLoopBeats == beats
-            SmallPad(
-              text = "$beats",
-              active = active,
-              activeColor = accentColor,
-              enabled = state.isLoaded && state.bpm != null,
-              onClick = { onAutoLoop(beats) },
-              modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth().weight(0.9f),
-          horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-        ) {
-          StemPill("Vocals", state.stemVocals, accentColor, { onToggleStem("vocals") }, Modifier.weight(1f).fillMaxHeight())
-          StemPill("Drums", state.stemDrums, accentColor, { onToggleStem("drums") }, Modifier.weight(1f).fillMaxHeight())
-          StemPill("Bass", state.stemBass, accentColor, { onToggleStem("bass") }, Modifier.weight(1f).fillMaxHeight())
-          StemPill("Melody", state.stemMelody, accentColor, { onToggleStem("melody") }, Modifier.weight(1f).fillMaxHeight())
         }
       }
     }
@@ -630,19 +659,19 @@ private fun SmallPad(
   Surface(
     onClick = onClick,
     enabled = enabled,
-    shape = RoundedCornerShape(5.dp),
-    color = if (active) activeColor.copy(alpha = 0.24f) else ControlWell,
+    shape = RoundedCornerShape(4.dp),
+    color = if (active) activeColor.copy(alpha = 0.26f) else ControlWell,
     border = BorderStroke(0.8.dp, if (active) activeColor else if (enabled) HairlineBorder else HairlineSubtle),
     modifier = modifier,
   ) {
     Box(contentAlignment = Alignment.Center) {
       Text(
         text = text,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.4.sp),
         color = when {
           active -> activeColor
           enabled -> TextPrimary
-          else -> TextMuted.copy(alpha = 0.55f)
+          else -> TextMuted.copy(alpha = 0.5f)
         },
         maxLines = 1,
       )
@@ -660,18 +689,17 @@ private fun StemPill(
 ) {
   Surface(
     onClick = onClick,
-    shape = RoundedCornerShape(5.dp),
-    color = if (enabled) accentColor.copy(alpha = 0.16f) else Color(0xFF0A0C10),
-    border = BorderStroke(0.8.dp, if (enabled) accentColor.copy(alpha = 0.72f) else HairlineSubtle),
+    shape = RoundedCornerShape(3.dp),
+    color = if (enabled) accentColor.copy(alpha = 0.18f) else Color(0xFF0A0C10),
+    border = BorderStroke(0.6.dp, if (enabled) accentColor.copy(alpha = 0.72f) else HairlineSubtle),
     modifier = modifier,
   ) {
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 1.dp)) {
+    Box(contentAlignment = Alignment.Center) {
       Text(
         text = label,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.5.sp, letterSpacing = 0.sp),
-        color = if (enabled) accentColor else TextMuted.copy(alpha = 0.55f),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.8.sp),
+        color = if (enabled) accentColor else TextMuted.copy(alpha = 0.5f),
         maxLines = 1,
-        overflow = TextOverflow.Clip,
       )
     }
   }
@@ -689,11 +717,12 @@ private fun PitchBendButton(
   Box(
     contentAlignment = Alignment.Center,
     modifier =
-      Modifier.width(28.dp)
-        .height(16.dp)
-        .clip(RoundedCornerShape(3.dp))
+      Modifier.minimumInteractiveComponentSize()
+        .width(34.dp)
+        .height(20.dp)
+        .clip(RoundedCornerShape(4.dp))
         .background(if (active) accentColor else ControlWell)
-        .border(0.7.dp, if (active) accentColor else if (enabled) HairlineBorder else HairlineSubtle, RoundedCornerShape(3.dp))
+        .border(0.8.dp, if (active) accentColor else if (enabled) HairlineBorder else HairlineSubtle, RoundedCornerShape(4.dp))
         .pointerInput(enabled) {
           if (!enabled) return@pointerInput
           awaitEachGesture {
@@ -707,18 +736,21 @@ private fun PitchBendButton(
   ) {
     Text(
       text = symbol,
-      style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 10.sp),
+      style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 11.sp),
       color = if (active) ConsoleBackground else if (enabled) accentColor else TextMuted,
     )
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeckLcdStrip(
   state: DeckUiState,
   accentColor: Color,
+  deckTag: String,
   onSeekFraction: (Float) -> Unit,
   onLoadClick: () -> Unit,
+  onEditBpmClick: () -> Unit,
 ) {
   val curSecs = state.positionSeconds.toInt().coerceAtLeast(0)
   val durSecs = state.durationSeconds.toInt().coerceAtLeast(0)
@@ -728,91 +760,112 @@ private fun DeckLcdStrip(
     } else {
       "--:--/--:--"
     }
-  val bpmText = state.effectiveBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "--.-"
+  val bpmText = state.effectiveBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
 
   Column(
     modifier =
       Modifier.fillMaxWidth()
-        .height(27.dp)
+        .height(31.dp)
         .clip(RoundedCornerShape(5.dp))
         .background(
           Brush.verticalGradient(
             listOf(Color(0xFF0A1018), Color(0xFF06090E), Color(0xFF0C121B))
           )
         )
-        .border(0.8.dp, if (state.isLoaded) accentColor.copy(alpha = 0.48f) else HairlineSubtle, RoundedCornerShape(5.dp))
+        .border(0.8.dp, if (state.isLoaded) accentColor.copy(alpha = 0.50f) else HairlineSubtle, RoundedCornerShape(5.dp))
         .padding(horizontal = 6.dp, vertical = 2.dp),
     verticalArrangement = Arrangement.SpaceBetween,
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
+      horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
       Text(
         text = state.trackName ?: "TAP ${state.label} TO LOAD TRACK",
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp, lineHeight = 8.sp),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 9.sp),
         color = if (state.isLoaded) TextPrimary else TextMuted,
         maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
         modifier =
           Modifier.weight(1f)
+            .basicMarquee(iterations = Int.MAX_VALUE)
             .pointerInput(state.isLoaded) {
               if (!state.isLoaded) {
                 detectTapGestures(onTap = { onLoadClick() })
               }
             },
       )
-      Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-          text = timeText,
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.8.sp, lineHeight = 7.sp),
-          color = TextSecondary,
-          maxLines = 1,
-        )
+      Text(
+        text = timeText,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp, lineHeight = 8.sp),
+        color = TextSecondary,
+        maxLines = 1,
+      )
+      Box(
+        modifier =
+          Modifier.clip(RoundedCornerShape(3.dp))
+            .background(if (state.isLoaded) accentColor.copy(alpha = 0.14f) else Color.Transparent)
+            .border(0.6.dp, if (state.isLoaded) accentColor.copy(alpha = 0.55f) else HairlineSubtle, RoundedCornerShape(3.dp))
+            .clickable(enabled = state.isLoaded, onClick = onEditBpmClick)
+            .padding(horizontal = 4.dp, vertical = 0.5.dp)
+            .testTag("${deckTag}_bpm_edit_button"),
+      ) {
         Text(
           text = "BPM:$bpmText",
-          style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.8.sp, lineHeight = 7.sp),
+          style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp, lineHeight = 8.sp),
           color = accentColor,
           maxLines = 1,
         )
-        if (state.musicalKey != null) {
-          Box(
-            modifier =
-              Modifier.clip(RoundedCornerShape(2.dp))
-                .background(accentColor.copy(alpha = 0.18f))
-                .border(0.5.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(2.dp))
-                .padding(horizontal = 2.5.dp),
-          ) {
-            Text(
-              text = state.musicalKey,
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.sp, lineHeight = 7.sp),
-              color = accentColor,
-              maxLines = 1,
-            )
-          }
+      }
+      if (state.musicalKey != null) {
+        Box(
+          modifier =
+            Modifier.clip(RoundedCornerShape(2.dp))
+              .background(accentColor.copy(alpha = 0.18f))
+              .border(0.5.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(2.dp))
+              .padding(horizontal = 2.5.dp),
+        ) {
+          Text(
+            text = state.musicalKey,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 6.2.sp, lineHeight = 7.5.sp),
+            color = accentColor,
+            maxLines = 1,
+          )
         }
       }
     }
 
-    // Interactive mini overview waveform scrubber right inside the deck LCD.
+    // Whole-song overview strip with waveform peaks, active loop span, and hot cue markers
     Canvas(
       modifier =
         Modifier.fillMaxWidth()
-          .height(9.dp)
+          .height(11.dp)
           .pointerInput(state.isLoaded) {
             if (!state.isLoaded) return@pointerInput
             detectTapGestures { offset ->
               onSeekFraction((offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
             }
-          },
+          }
+          .testTag("${deckTag}_overview_strip"),
     ) {
+      val durMs = (state.durationSeconds * 1000f).coerceAtLeast(1f)
       val peaks = state.waveformPeaks
-      val barCount = if (peaks.isNotEmpty()) minOf(peaks.size, 72) else 72
+      val barCount = if (peaks.isNotEmpty()) minOf(peaks.size, 84) else 84
       val stepX = size.width / barCount.toFloat()
-      val barW = (stepX * 0.66f).coerceAtLeast(1f)
-      val midY = size.height * 0.5f
+      val barW = (stepX * 0.68f).coerceAtLeast(1f)
+      val midY = size.height * 0.55f
       val playX = state.progressFraction.coerceIn(0f, 1f) * size.width
+
+      // Active loop region shading
+      if (state.isLoaded && state.loopInMs != null && state.loopOutMs != null && state.loopOutMs > state.loopInMs) {
+        val lx0 = (state.loopInMs / durMs).coerceIn(0f, 1f) * size.width
+        val lx1 = (state.loopOutMs / durMs).coerceIn(0f, 1f) * size.width
+        drawRect(
+          color = MeterGreen.copy(alpha = if (state.isLoopActive) 0.28f else 0.14f),
+          topLeft = Offset(lx0, 0f),
+          size = Size((lx1 - lx0).coerceAtLeast(2f), size.height),
+        )
+      }
 
       for (i in 0 until barCount) {
         val amp =
@@ -822,7 +875,7 @@ private fun DeckLcdStrip(
           } else {
             0.14f
           }
-        val h = amp * size.height * 0.88f
+        val h = amp * size.height * 0.78f
         val x = i * stepX
         val played = x <= playX
         drawRoundRect(
@@ -830,7 +883,7 @@ private fun DeckLcdStrip(
             when {
               !state.isLoaded -> Color.White.copy(alpha = 0.08f)
               played -> accentColor
-              else -> Color.White.copy(alpha = 0.32f)
+              else -> Color.White.copy(alpha = 0.34f)
             },
           topLeft = Offset(x, midY - h * 0.5f),
           size = Size(barW, h.coerceAtLeast(1.dp.toPx())),
@@ -838,12 +891,33 @@ private fun DeckLcdStrip(
         )
       }
 
+      // Hot cue vertical ticks + top triangle flags
       if (state.isLoaded) {
+        state.hotCues.forEach { cue ->
+          val frac = (cue.positionMs / durMs).coerceIn(0f, 1f)
+          val cx = frac * size.width
+          val cColor = PAD_COLORS.getOrElse(cue.slotIndex - 1) { accentColor }
+          drawLine(
+            color = cColor,
+            start = Offset(cx, 0f),
+            end = Offset(cx, size.height),
+            strokeWidth = 1.4.dp.toPx(),
+          )
+          val tri = Path().apply {
+            moveTo(cx - 2.6.dp.toPx(), 0f)
+            lineTo(cx + 2.6.dp.toPx(), 0f)
+            lineTo(cx, 3.6.dp.toPx())
+            close()
+          }
+          drawPath(tri, color = cColor)
+        }
+
+        // Playhead cursor
         drawLine(
           color = Color.White,
           start = Offset(playX, 0f),
           end = Offset(playX, size.height),
-          strokeWidth = 1.2.dp.toPx(),
+          strokeWidth = 1.4.dp.toPx(),
         )
       }
     }
@@ -883,7 +957,6 @@ private fun HardwareRingButton(
             val down = awaitFirstDown(requireUnconsumed = false)
             down.consume()
             isPressed = true
-            // Hardware CDJ feel: fire immediately on press down (0ms latency).
             curOnClick.value()
             try {
               waitForUpOrCancellation()
@@ -899,7 +972,6 @@ private fun HardwareRingButton(
       val c = center
       val effectiveRing = if (enabled) ringColor else Color.White.copy(alpha = 0.14f)
 
-      // Ambient outer LED glow bloom
       if (enabled && active) {
         drawCircle(
           brush = Brush.radialGradient(listOf(effectiveRing.copy(alpha = 0.55f), Color.Transparent), c, radius * 1.18f),
@@ -908,18 +980,13 @@ private fun HardwareRingButton(
         )
       }
 
-      // Dark outer bezel well
       drawCircle(color = Color(0xFF0A0D12), radius = radius, center = c)
-
-      // Illuminated tactile ring border
       drawCircle(
         color = if (active) effectiveRing else effectiveRing.copy(alpha = if (enabled) 0.85f else 0.35f),
         radius = radius * 0.90f,
         center = c,
         style = Stroke(width = if (active) 2.6.dp.toPx() else 2.0.dp.toPx()),
       )
-
-      // Brushed machined metallic center disc (brighter silver sheen for high contrast)
       drawCircle(
         brush =
           Brush.radialGradient(

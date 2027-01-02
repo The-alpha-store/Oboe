@@ -16,6 +16,28 @@ data class TrackEntity(
   val musicalKey: String? = null, // Camelot Wheel notation, e.g. "8A", "11B"
   val beatOffsetMs: Long = 0L,    // Saved beatgrid offset
   val lastAnalyzedAt: Long? = null,
+  val genre: String? = null,
+  val dateAddedSec: Long = 0L,
+  val energy: Float? = null,      // 0f..1f perceptual track energy (null = unknown)
+  val introEndMs: Long? = null,   // Detected end of intro section in ms
+  val outroStartMs: Long? = null, // Detected start of outro section in ms
+  val playCount: Int = 0,
+  val lastPlayedAtMs: Long = 0L,
+  val bpmUserEdited: Boolean = false,
+  val keyUserEdited: Boolean = false,
+)
+
+@Entity(
+  tableName = "transition_feedback",
+  primaryKeys = ["fromUri", "toUri"],
+  indices = [Index(value = ["fromUri"])],
+)
+data class TransitionFeedbackEntity(
+  val fromUri: String,
+  val toUri: String,
+  val mixedCount: Int = 0,
+  val skippedCount: Int = 0,
+  val lastUpdatedMs: Long = 0L,
 )
 
 @Entity(

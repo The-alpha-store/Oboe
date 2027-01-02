@@ -118,17 +118,27 @@ class NativeAudioEngine {
     if (nativeHandle == 0L) {
       return TrackAnalysisResult(bpm = null, beatOffsetMs = 0L, camelotKey = null, confidence = 0f)
     }
-    val out = FloatArray(4)
+    val out = FloatArray(7) { -1f }
     nativeAnalyzeStagingTrack(nativeHandle, deckIndex, out)
+    return parseAnalysisOutput(out)
+  }
+
+  private fun parseAnalysisOutput(out: FloatArray): TrackAnalysisResult {
     val bpm = out[0].takeIf { it in 50f..220f }
     val beatOffsetMs = out[1].coerceAtLeast(0f).toLong()
     val keyIdx = out[2].toInt()
     val confidence = out[3].coerceIn(0f, 1f)
+    val energy = out[4].takeIf { it in 0f..1f }
+    val introEndMs = out[5].takeIf { it >= 0f }?.toLong()
+    val outroStartMs = out[6].takeIf { it >= 0f }?.toLong()
     return TrackAnalysisResult(
       bpm = bpm,
       beatOffsetMs = beatOffsetMs,
       camelotKey = CamelotWheel.fromKeyIndex(keyIdx),
       confidence = confidence,
+      energy = energy,
+      introEndMs = introEndMs,
+      outroStartMs = outroStartMs,
     )
   }
 
@@ -343,18 +353,9 @@ class NativeAudioEngine {
     if (!isNativeAvailable || frameCount <= 0L) {
       return TrackAnalysisResult(bpm = null, beatOffsetMs = 0L, camelotKey = null, confidence = 0f)
     }
-    val out = FloatArray(4)
+    val out = FloatArray(7) { -1f }
     nativeAnalyzeTrack(pcmStereo, frameCount, sampleRate, out)
-    val bpm = out[0].takeIf { it in 50f..220f }
-    val beatOffsetMs = out[1].coerceAtLeast(0f).toLong()
-    val keyIdx = out[2].toInt()
-    val confidence = out[3].coerceIn(0f, 1f)
-    return TrackAnalysisResult(
-      bpm = bpm,
-      beatOffsetMs = beatOffsetMs,
-      camelotKey = CamelotWheel.fromKeyIndex(keyIdx),
-      confidence = confidence,
-    )
+    return parseAnalysisOutput(out)
   }
 
   fun setVolume(deckIndex: Int, volume: Float) {

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ViewInAr
@@ -76,6 +77,7 @@ fun TopConsoleBar(
   onSyncB: () -> Unit,
   onCueB: () -> Unit,
   onToggleRec: () -> Unit,
+  onAutoMix: () -> Unit = {},
   onOpenLibrary: () -> Unit,
   onToggle3D: () -> Unit,
   onOpenSettings: () -> Unit,
@@ -237,6 +239,33 @@ fun TopConsoleBar(
         formatShortLabel = uiState.recordingFormat.extension.uppercase(Locale.US),
         onClick = onToggleRec,
       )
+
+      Surface(
+        onClick = onAutoMix,
+        shape = RoundedCornerShape(6.dp),
+        color = MeterGreen.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, MeterGreen.copy(alpha = 0.72f)),
+        modifier = Modifier.height(36.dp).testTag("top_auto_mix_button"),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 7.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.AutoAwesome,
+            contentDescription = "Auto Mix next best song",
+            tint = MeterGreen,
+            modifier = Modifier.size(14.dp),
+          )
+          Text(
+            text = "MIX",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.4.sp),
+            color = MeterGreen,
+            maxLines = 1,
+          )
+        }
+      }
 
       TopIconButton(
         icon = Icons.Filled.FolderOpen,

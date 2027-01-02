@@ -10,6 +10,9 @@ data class TrackAnalysisResult(
   val beatOffsetMs: Long,
   val camelotKey: String?,
   val confidence: Float,
+  val energy: Float? = null,
+  val introEndMs: Long? = null,
+  val outroStartMs: Long? = null,
 )
 
 /**

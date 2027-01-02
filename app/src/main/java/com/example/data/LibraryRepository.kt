@@ -7,77 +7,65 @@ import kotlinx.coroutines.withContext
 
 /**
  * Single source of truth coordinating MediaStore scans and Room offline persistence.
- * Keeps previously computed BPM, musicalKey, beatOffsetMs, hot cues, and loops intact.
+ * Keeps user-edited BPM/Key, automated analysis, energy/intro/outro, play stats,
+ * transition learning feedback, hot cues, and loops intact.
  */
 class LibraryRepository(private val dao: DjDao) {
   val allTracks: Flow<List<TrackEntity>> = dao.observeAllTracks()
+  val analyzedCount: Flow<Int> = dao.observeAnalyzedCount()
+  val transitionFeedback: Flow<List<TransitionFeedbackEntity>> = dao.observeAllTransitionFeedback()
 
-  private fun dedupKey(track: TrackEntity): String =
-    "${track.title.trim().lowercase()}|${track.artist.trim().lowercase()}|${track.durationMs / 1000L}"
-
-  suspend fun deduplicateTracks(): Int =
-    withContext(Dispatchers.IO) {
-      val all = dao.getAllTracksOnce()
-      if (all.size <= 1) return@withContext 0
-      val groups = all.groupBy { dedupKey(it) }
-      val toDelete = ArrayList<String>()
-      for ((_, list) in groups) {
-        if (list.size <= 1) continue
-        // Keep analyzed tracks first, then prefer external_primary URIs, else first entry.
-        val keeper =
-          list.maxWithOrNull(
-            compareBy<TrackEntity>(
-              { if (it.lastAnalyzedAt != null) 1 else 0 },
-              { if (it.uri.contains("external_primary")) 1 else 0 },
-              { it.uri.length },
-            )
-          ) ?: list.first()
-        for (item in list) {
-          if (item.uri != keeper.uri) {
-            toDelete.add(item.uri)
-          }
-        }
-      }
-      if (toDelete.isNotEmpty()) {
-        // Delete in safe SQLite parameter chunks (<= 500 per query).
-        toDelete.chunked(500).forEach { chunk ->
-          dao.deleteTracksByUris(chunk)
-        }
-      }
-      toDelete.size
-    }
-
+  /**
+   * Syncs MediaStore audio files into Room without deleting duplicate copies (duplicates are
+   * grouped cleanly in the UI so no local file reference is lost) and without overwriting any
+   * user-edited BPM/Key or prior analysis.
+   */
   suspend fun scanAndSyncDeviceLibrary(context: Context): Int {
     val scanned = MediaStoreScanner.scanDeviceAudio(context)
     withContext(Dispatchers.IO) {
-      deduplicateTracks()
       if (scanned.isNotEmpty()) {
-        val existingByKey = dao.getAllTracksOnce().associateBy { dedupKey(it) }.toMutableMap()
+        val existingByUri = dao.getAllTracksOnce().associateBy { it.uri }
         val toInsert = ArrayList<TrackEntity>()
         for (track in scanned) {
-          val key = dedupKey(track)
-          val existing = existingByKey[key]
+          val existing = existingByUri[track.uri]
           if (existing == null) {
             toInsert.add(track)
-            existingByKey[key] = track
           } else {
-            // Refresh metadata on existing canonical URI without inserting a duplicate.
-            dao.updateTrackMetadata(
-              uri = existing.uri,
-              title = track.title,
-              artist = track.artist,
-              folder = track.folder,
-              durationMs = track.durationMs,
-            )
+            val metadataChanged =
+              existing.title != track.title ||
+                existing.artist != track.artist ||
+                existing.folder != track.folder ||
+                existing.durationMs != track.durationMs ||
+                (existing.genre == null && track.genre != null) ||
+                (existing.dateAddedSec == 0L && track.dateAddedSec > 0L)
+            if (metadataChanged) {
+              dao.updateTrackMetadata(
+                uri = existing.uri,
+                title = track.title,
+                artist = track.artist,
+                folder = track.folder,
+                durationMs = track.durationMs,
+                genre = track.genre,
+                dateAddedSec = track.dateAddedSec,
+              )
+            }
           }
         }
         if (toInsert.isNotEmpty()) {
-          dao.insertTracksIgnore(toInsert)
+          toInsert.chunked(500).forEach { chunk ->
+            dao.insertTracksIgnore(chunk)
+          }
         }
       }
     }
     return scanned.size
   }
+
+  suspend fun getUnanalyzedTracks(limit: Int = 500): List<TrackEntity> =
+    withContext(Dispatchers.IO) { dao.getUnanalyzedTracks(limit) }
+
+  suspend fun getTrackByUri(uri: String): TrackEntity? =
+    withContext(Dispatchers.IO) { dao.getTrackByUri(uri) }
 
   suspend fun ensureTrackRecord(
     uri: String,
@@ -111,6 +99,7 @@ class LibraryRepository(private val dao: DjDao) {
             artist = artist,
             folder = folder,
             durationMs = durationMs,
+            dateAddedSec = System.currentTimeMillis() / 1000L,
           )
         dao.insertTrackIgnore(created)
         dao.getTrackByUri(uri) ?: created
@@ -118,19 +107,73 @@ class LibraryRepository(private val dao: DjDao) {
     }
   }
 
+  /**
+   * Persists automated DSP analysis results. Respects bpmUserEdited and keyUserEdited flags
+   * in SQL so user edits are NEVER overwritten.
+   */
   suspend fun saveAnalysis(
     uri: String,
     bpm: Float?,
     musicalKey: String?,
     beatOffsetMs: Long,
+    energy: Float? = null,
+    introEndMs: Long? = null,
+    outroStartMs: Long? = null,
   ) {
     withContext(Dispatchers.IO) {
-      dao.updateTrackAnalysis(
+      dao.updateTrackAnalysisSafe(
         uri = uri,
         bpm = bpm,
         musicalKey = musicalKey,
         beatOffsetMs = beatOffsetMs,
+        energy = energy,
+        introEndMs = introEndMs,
+        outroStartMs = outroStartMs,
         analyzedAt = System.currentTimeMillis(),
+      )
+    }
+  }
+
+  suspend fun saveUserBpm(uri: String, bpm: Float?) {
+    withContext(Dispatchers.IO) { dao.updateUserBpm(uri, bpm) }
+  }
+
+  suspend fun saveUserKey(uri: String, musicalKey: String?) {
+    withContext(Dispatchers.IO) { dao.updateUserKey(uri, musicalKey) }
+  }
+
+  suspend fun recordTrackPlayed(uri: String, playedAtMs: Long = System.currentTimeMillis()) {
+    withContext(Dispatchers.IO) { dao.recordTrackPlayed(uri, playedAtMs) }
+  }
+
+  suspend fun recordTransitionMixed(fromUri: String, toUri: String) {
+    if (fromUri == toUri || fromUri.isBlank() || toUri.isBlank()) return
+    withContext(Dispatchers.IO) {
+      val prev = dao.getTransitionFeedback(fromUri, toUri)
+      dao.upsertTransitionFeedback(
+        TransitionFeedbackEntity(
+          fromUri = fromUri,
+          toUri = toUri,
+          mixedCount = (prev?.mixedCount ?: 0) + 1,
+          skippedCount = prev?.skippedCount ?: 0,
+          lastUpdatedMs = System.currentTimeMillis(),
+        )
+      )
+    }
+  }
+
+  suspend fun recordTransitionSkipped(fromUri: String, toUri: String) {
+    if (fromUri == toUri || fromUri.isBlank() || toUri.isBlank()) return
+    withContext(Dispatchers.IO) {
+      val prev = dao.getTransitionFeedback(fromUri, toUri)
+      dao.upsertTransitionFeedback(
+        TransitionFeedbackEntity(
+          fromUri = fromUri,
+          toUri = toUri,
+          mixedCount = prev?.mixedCount ?: 0,
+          skippedCount = (prev?.skippedCount ?: 0) + 1,
+          lastUpdatedMs = System.currentTimeMillis(),
+        )
       )
     }
   }

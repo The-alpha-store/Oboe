@@ -14,6 +14,12 @@ interface DjDao {
   @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE ASC")
   suspend fun getAllTracksOnce(): List<TrackEntity>
 
+  @Query("SELECT * FROM tracks WHERE lastAnalyzedAt IS NULL ORDER BY dateAddedSec DESC LIMIT :limit")
+  suspend fun getUnanalyzedTracks(limit: Int): List<TrackEntity>
+
+  @Query("SELECT COUNT(*) FROM tracks WHERE lastAnalyzedAt IS NOT NULL")
+  fun observeAnalyzedCount(): Flow<Int>
+
   @Query("DELETE FROM tracks WHERE uri IN (:uris)")
   suspend fun deleteTracksByUris(uris: List<String>)
 
@@ -29,7 +35,12 @@ interface DjDao {
   @Query(
     """
     UPDATE tracks
-    SET title = :title, artist = :artist, folder = :folder, durationMs = :durationMs
+    SET title = :title,
+        artist = :artist,
+        folder = :folder,
+        durationMs = :durationMs,
+        genre = COALESCE(:genre, genre),
+        dateAddedSec = CASE WHEN :dateAddedSec > 0 THEN :dateAddedSec ELSE dateAddedSec END
     WHERE uri = :uri
     """
   )
@@ -39,22 +50,62 @@ interface DjDao {
     artist: String,
     folder: String,
     durationMs: Long,
+    genre: String? = null,
+    dateAddedSec: Long = 0L,
   )
 
+  /**
+   * Saves automated DSP analysis WITHOUT ever overwriting user-edited BPM or Key.
+   */
   @Query(
     """
     UPDATE tracks
-    SET bpm = :bpm, musicalKey = :musicalKey, beatOffsetMs = :beatOffsetMs, lastAnalyzedAt = :analyzedAt
+    SET bpm = CASE WHEN bpmUserEdited = 1 THEN bpm ELSE :bpm END,
+        musicalKey = CASE WHEN keyUserEdited = 1 THEN musicalKey ELSE :musicalKey END,
+        beatOffsetMs = CASE WHEN bpmUserEdited = 1 THEN beatOffsetMs ELSE :beatOffsetMs END,
+        energy = :energy,
+        introEndMs = :introEndMs,
+        outroStartMs = :outroStartMs,
+        lastAnalyzedAt = :analyzedAt
     WHERE uri = :uri
     """
   )
-  suspend fun updateTrackAnalysis(
+  suspend fun updateTrackAnalysisSafe(
     uri: String,
     bpm: Float?,
     musicalKey: String?,
     beatOffsetMs: Long,
+    energy: Float?,
+    introEndMs: Long?,
+    outroStartMs: Long?,
     analyzedAt: Long,
   )
+
+  @Query("UPDATE tracks SET bpm = :bpm, bpmUserEdited = 1 WHERE uri = :uri")
+  suspend fun updateUserBpm(uri: String, bpm: Float?)
+
+  @Query("UPDATE tracks SET musicalKey = :musicalKey, keyUserEdited = 1 WHERE uri = :uri")
+  suspend fun updateUserKey(uri: String, musicalKey: String?)
+
+  @Query(
+    """
+    UPDATE tracks
+    SET playCount = playCount + 1, lastPlayedAtMs = :playedAtMs
+    WHERE uri = :uri
+    """
+  )
+  suspend fun recordTrackPlayed(uri: String, playedAtMs: Long)
+
+  // ---- Transition learning feedback ----
+
+  @Query("SELECT * FROM transition_feedback")
+  fun observeAllTransitionFeedback(): Flow<List<TransitionFeedbackEntity>>
+
+  @Query("SELECT * FROM transition_feedback WHERE fromUri = :fromUri AND toUri = :toUri LIMIT 1")
+  suspend fun getTransitionFeedback(fromUri: String, toUri: String): TransitionFeedbackEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertTransitionFeedback(feedback: TransitionFeedbackEntity)
 
   @Query("SELECT * FROM hot_cues WHERE trackUri = :trackUri ORDER BY slotIndex ASC")
   fun observeHotCuesForTrack(trackUri: String): Flow<List<HotCueEntity>>

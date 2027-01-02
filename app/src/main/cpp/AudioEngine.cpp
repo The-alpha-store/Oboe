@@ -257,12 +257,18 @@ bool AudioEngine::analyzeStagingTrack(
     float& outBpm,
     float& outBeatOffsetMs,
     int32_t& outKeyIndex,
-    float& outConfidence
+    float& outConfidence,
+    float& outEnergy,
+    float& outIntroEndMs,
+    float& outOutroStartMs
 ) {
     outBpm = 0.0f;
     outBeatOffsetMs = 0.0f;
     outKeyIndex = -1;
     outConfidence = 0.0f;
+    outEnergy = -1.0f;
+    outIntroEndMs = -1.0f;
+    outOutroStartMs = -1.0f;
     if (deckIndex < 0 || deckIndex >= kDeckCount) return false;
     const TrackBuffer* retained = nullptr;
     const float* data = nullptr;
@@ -301,6 +307,9 @@ bool AudioEngine::analyzeStagingTrack(
     outBeatOffsetMs = res.beatOffsetMs;
     outKeyIndex = res.keyIndex;
     outConfidence = res.confidence;
+    outEnergy = res.energy;
+    outIntroEndMs = res.introEndMs;
+    outOutroStartMs = res.outroStartMs;
     return true;
 }
 

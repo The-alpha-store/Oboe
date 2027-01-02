@@ -65,10 +65,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.NativeAudioEngine
+import com.example.data.TrackEntity
 import com.example.gl.CameraPreset
 import com.example.gl.Turntable3DStageView
 import com.example.ui.components.CenterMixerPanel
 import com.example.ui.components.DeckPanel
+import com.example.ui.components.EditTrackMetaDialog
 import com.example.ui.components.FxStripOverlay
 import com.example.ui.components.GraphicEqOverlay
 import com.example.ui.components.LibraryOverlayDrawer
@@ -113,6 +115,8 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
   var showEqOverlay by remember { mutableStateOf(false) }
   var showSampler by remember { mutableStateOf(false) }
   var pendingImportPadIndex by remember { mutableStateOf<Int?>(null) }
+  var editMetaDeckIndex by remember { mutableStateOf<Int?>(null) }
+  var editMetaLibraryTrack by remember { mutableStateOf<TrackEntity?>(null) }
 
   val pickDeckALauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -179,6 +183,7 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
         onSyncB = { viewModel.onSyncDeck(NativeAudioEngine.DECK_B) },
         onCueB = { viewModel.cue(NativeAudioEngine.DECK_B) },
         onToggleRec = viewModel::toggleRecording,
+        onAutoMix = { viewModel.triggerAutoMix(context) },
         onOpenLibrary = { showLibrarySheet = true },
         onToggle3D = viewModel::toggle3D,
         onOpenSettings = {
@@ -415,6 +420,8 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             onSplitStems = { viewModel.triggerStemSplit(context, NativeAudioEngine.DECK_A) },
             onPitchBend = { delta -> viewModel.setPitchBend(NativeAudioEngine.DECK_A, delta) },
             onSeekFraction = { frac -> viewModel.onSeekCommit(NativeAudioEngine.DECK_A, frac) },
+            onEditBpmClick = { editMetaDeckIndex = NativeAudioEngine.DECK_A },
+            onToggleKeyLock = { viewModel.toggleKeyLock(NativeAudioEngine.DECK_A) },
             modifier = Modifier.weight(1f).fillMaxHeight(),
           )
 
@@ -554,6 +561,8 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             onSplitStems = { viewModel.triggerStemSplit(context, NativeAudioEngine.DECK_B) },
             onPitchBend = { delta -> viewModel.setPitchBend(NativeAudioEngine.DECK_B, delta) },
             onSeekFraction = { frac -> viewModel.onSeekCommit(NativeAudioEngine.DECK_B, frac) },
+            onEditBpmClick = { editMetaDeckIndex = NativeAudioEngine.DECK_B },
+            onToggleKeyLock = { viewModel.toggleKeyLock(NativeAudioEngine.DECK_B) },
             modifier = Modifier.weight(1f).fillMaxHeight(),
           )
         }
@@ -607,7 +616,17 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       onBpmFilterChange = viewModel::onBpmFilterChange,
       onKeyFilterChange = viewModel::onKeyFilterChange,
       onToggleMatchFilter = viewModel::onToggleMatchFilter,
-      onToggleSortAZ = viewModel::toggleLibrarySortAZ,
+      onPrimarySortChange = viewModel::setPrimarySortField,
+      onSecondarySortChange = viewModel::setSecondarySortField,
+      onToggleGroupDuplicates = viewModel::toggleGroupDuplicates,
+      onEnergyGoalChange = viewModel::setEnergyGoal,
+      onSkipSuggestion = viewModel::skipSuggestion,
+      onToggleAnalyzeLibrary = { viewModel.toggleLibraryAnalysis(context) },
+      onAutoMix = {
+        viewModel.triggerAutoMix(context)
+        showLibrarySheet = false
+      },
+      onEditTrackMetadata = { track -> editMetaLibraryTrack = track },
       onScanRequest = { viewModel.scanDeviceLibrary(context) },
       onLoadToA = { track ->
         viewModel.loadTrackFromLibrary(context, NativeAudioEngine.DECK_A, track)
@@ -686,6 +705,36 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       onCueMasterMixChange = viewModel::setCueMasterMix,
       onToggleEco3DQuality = viewModel::toggleEco3DQuality,
       onDismiss = { showSettingsDialog = false },
+    )
+  }
+
+  editMetaDeckIndex?.let { idx ->
+    val deck = if (idx == NativeAudioEngine.DECK_A) uiState.deckA else uiState.deckB
+    val accent = if (idx == NativeAudioEngine.DECK_A) DeckACyan else DeckBAmber
+    EditTrackMetaDialog(
+      headerLabel = "DECK ${deck.label}",
+      trackTitle = deck.trackName,
+      currentBpm = deck.bpm,
+      currentKey = deck.musicalKey,
+      accentColor = accent,
+      onSave = { newBpm, newKey, bpmChanged, keyChanged ->
+        viewModel.updateDeckMetadata(idx, newBpm, newKey, bpmChanged, keyChanged)
+      },
+      onDismiss = { editMetaDeckIndex = null },
+    )
+  }
+
+  editMetaLibraryTrack?.let { track ->
+    EditTrackMetaDialog(
+      headerLabel = "TRACK",
+      trackTitle = track.title,
+      currentBpm = track.bpm,
+      currentKey = track.musicalKey,
+      accentColor = DeckACyan,
+      onSave = { newBpm, newKey, bpmChanged, keyChanged ->
+        viewModel.updateLibraryTrackMetadata(track.uri, newBpm, newKey, bpmChanged, keyChanged)
+      },
+      onDismiss = { editMetaLibraryTrack = null },
     )
   }
 }

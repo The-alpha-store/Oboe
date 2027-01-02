@@ -60,13 +60,26 @@ float goertzelMagnitudeSq(const float* samples, int32_t count, float targetFreqH
     return s1 * s1 + s2 * s2 - coeff * s1 * s2;
 }
 
+float sampleCorrAt(const std::vector<float>& corr, int32_t minLag, int32_t maxLag, int32_t lag) {
+    if (lag < minLag || lag > maxLag) return -1.0f;
+    float best = corr[static_cast<size_t>(lag)];
+    if (lag > minLag) best = std::max(best, corr[static_cast<size_t>(lag - 1)]);
+    if (lag < maxLag) best = std::max(best, corr[static_cast<size_t>(lag + 1)]);
+    return best;
+}
+
+float tempoPriorWeight(float bpm) {
+    // Broad Gaussian centered around 118 BPM favoring natural DJ tempo range (85..150 BPM).
+    const float logDist = std::log2(std::max(bpm, 40.0f) / 118.0f);
+    return std::exp(-(logDist * logDist) / (2.0f * 0.48f * 0.48f));
+}
+
 void estimateBpmAndOffset(
     const float* mono,
     int64_t totalSamples,
     int32_t sampleRate,
     AnalysisResult& out
 ) {
-    // Analyze up to 60 seconds from the body of the track for speed and accuracy.
     const int64_t maxAnalyzeSamples = static_cast<int64_t>(sampleRate) * 60;
     int64_t startSample = 0;
     if (totalSamples > static_cast<int64_t>(sampleRate) * 40) {
@@ -83,7 +96,6 @@ void estimateBpmAndOffset(
         return;
     }
 
-    // One-pole low-pass filter (~200 Hz) to emphasize kick/percussive bass energy.
     const float lpAlpha = std::clamp(2.0f * static_cast<float>(kPi) * 200.0f / static_cast<float>(sampleRate), 0.01f, 0.5f);
     float lpState = 0.0f;
 
@@ -98,12 +110,10 @@ void estimateBpmAndOffset(
             sumSqLow += lpState * lpState;
             sumSqFull += x * x;
         }
-        // Blend kick-focused energy with broadband energy.
         energy[static_cast<size_t>(frame)] =
             std::sqrt((0.72f * sumSqLow + 0.28f * sumSqFull) / static_cast<float>(hopSize));
     }
 
-    // Half-wave rectified onset flux (positive energy jumps only).
     std::vector<float> onset(static_cast<size_t>(envLen), 0.0f);
     float onsetMean = 0.0f;
     for (int64_t i = 1; i < envLen; ++i) {
@@ -124,14 +134,13 @@ void estimateBpmAndOffset(
         return;
     }
 
-    // Subtract mean & normalize onset envelope.
     for (int64_t i = 0; i < envLen; ++i) {
         onset[static_cast<size_t>(i)] = (onset[static_cast<size_t>(i)] - onsetMean) / onsetStd;
     }
 
     const float envRate = static_cast<float>(sampleRate) / static_cast<float>(hopSize);
-    constexpr float kMinBpm = 65.0f;
-    constexpr float kMaxBpm = 185.0f;
+    constexpr float kMinBpm = 60.0f;
+    constexpr float kMaxBpm = 195.0f;
     const int32_t minLag = std::max(8, static_cast<int32_t>(std::floor((60.0f * envRate) / kMaxBpm)));
     const int32_t maxLag = std::min(
         static_cast<int32_t>(envLen / 2),
@@ -141,7 +150,6 @@ void estimateBpmAndOffset(
         return;
     }
 
-    // Autocorrelation with gentle perceptual Gaussian prior centered around 124 BPM.
     std::vector<float> corr(static_cast<size_t>(maxLag + 1), 0.0f);
     int32_t bestLag = minLag;
     float bestWeighted = -1e9f;
@@ -158,9 +166,7 @@ void estimateBpmAndOffset(
         corr[static_cast<size_t>(lag)] = r;
 
         const float bpmAtLag = (60.0f * envRate) / static_cast<float>(lag);
-        const float logDist = std::log2(bpmAtLag / 124.0f);
-        const float prior = std::exp(-(logDist * logDist) / (2.0f * 0.55f * 0.55f));
-        const float weighted = r * prior;
+        const float weighted = r * tempoPriorWeight(bpmAtLag);
 
         if (weighted > bestWeighted) {
             bestWeighted = weighted;
@@ -169,7 +175,7 @@ void estimateBpmAndOffset(
         }
     }
 
-    // Parabolic interpolation for fractional lag accuracy.
+    // Half/double-tempo octave verification: compare candidate against 0.5x and 2x lag peaks.
     float refinedLag = static_cast<float>(bestLag);
     if (bestLag > minLag && bestLag < maxLag) {
         const float y0 = corr[static_cast<size_t>(bestLag - 1)];
@@ -183,13 +189,35 @@ void estimateBpmAndOffset(
     }
 
     float bpm = (60.0f * envRate) / refinedLag;
-    while (bpm < 70.0f) bpm *= 2.0f;
-    while (bpm > 180.0f) bpm *= 0.5f;
+
+    // Compare half/double BPM candidates if current tempo falls outside the typical core zone.
+    if (bpm < 88.0f) {
+        const int32_t halfLag = static_cast<int32_t>(std::round(refinedLag * 0.5f));
+        const float dblCorr = sampleCorrAt(corr, minLag, maxLag, halfLag);
+        if (dblCorr > rawPeak * 0.80f && bpm * 2.0f <= 180.0f) {
+            bpm *= 2.0f;
+            rawPeak = std::max(rawPeak, dblCorr);
+        }
+    } else if (bpm > 158.0f) {
+        const int32_t dblLag = static_cast<int32_t>(std::round(refinedLag * 2.0f));
+        const float halfCorr = sampleCorrAt(corr, minLag, maxLag, dblLag);
+        if (halfCorr > rawPeak * 0.80f && bpm * 0.5f >= 72.0f) {
+            bpm *= 0.5f;
+            rawPeak = std::max(rawPeak, halfCorr);
+        }
+    }
+
+    while (bpm < 68.0f) bpm *= 2.0f;
+    while (bpm > 184.0f) bpm *= 0.5f;
+
+    // Skip reporting bogus BPM on flat/ambient/low-confidence signals.
+    if (rawPeak < 0.08f) {
+        return;
+    }
 
     out.bpm = std::round(bpm * 10.0f) / 10.0f;
     out.confidence = std::clamp(rawPeak, 0.0f, 1.0f);
 
-    // Estimate first beatgrid phase offset over one beat period.
     const float beatFrames = (60.0f * envRate) / out.bpm;
     const int32_t periodBins = std::max(1, static_cast<int32_t>(std::round(beatFrames)));
     int32_t bestPhase = 0;
@@ -224,14 +252,12 @@ void estimateKey(
     int32_t sampleRate,
     AnalysisResult& out
 ) {
-    // Use ~24 evenly spaced windows across the middle of the track for fast Goertzel chroma binning.
     constexpr int32_t kWindowCount = 24;
     const int32_t winSize = std::min(4096, std::max(1024, sampleRate / 11));
     if (totalSamples < winSize * 2) {
         return;
     }
 
-    // Precompute exact equal-tempered frequencies for C2..B5 (4 octaves x 12 semitones = 48 notes).
     std::array<float, 48> noteFreqs{};
     for (int i = 0; i < 48; ++i) {
         const int midiNote = 36 + i; // C2 = MIDI 36
@@ -275,23 +301,119 @@ void estimateKey(
         c /= maxChroma;
     }
 
-    // Match against all 24 Krumhansl-Schmuckler major (0..11) and minor (12..23) profiles.
     int32_t bestKey = -1;
     float bestCorr = -1e9f;
     for (int shift = 0; shift < 12; ++shift) {
         const float maj = computePearsonCorrelation(chroma, kMajorProfile, shift);
         if (maj > bestCorr) {
             bestCorr = maj;
-            bestKey = shift; // 0..11 = C..B Major
+            bestKey = shift;
         }
         const float min = computePearsonCorrelation(chroma, kMinorProfile, shift);
         if (min > bestCorr) {
             bestCorr = min;
-            bestKey = 12 + shift; // 12..23 = C..B Minor
+            bestKey = 12 + shift;
         }
     }
 
-    out.keyIndex = bestKey;
+    if (bestCorr >= 0.20f) {
+        out.keyIndex = bestKey;
+    }
+}
+
+void estimateEnergyAndStructure(
+    const float* mono,
+    int64_t totalSamples,
+    int32_t sampleRate,
+    AnalysisResult& out
+) {
+    const int64_t winSamples = static_cast<int64_t>(sampleRate); // 1-second windows
+    const int64_t numWins = totalSamples / winSamples;
+    if (numWins < 4) {
+        return;
+    }
+
+    std::vector<float> winRms(static_cast<size_t>(numWins), 0.0f);
+    std::vector<float> winDensity(static_cast<size_t>(numWins), 0.0f);
+
+    for (int64_t w = 0; w < numWins; ++w) {
+        const int64_t base = w * winSamples;
+        double sumSq = 0.0;
+        float prev = mono[base];
+        double diffSum = 0.0;
+        // Stride by 4 for fast energy & transient density estimation.
+        const int64_t step = 4;
+        int64_t counted = 0;
+        for (int64_t i = 0; i < winSamples; i += step) {
+            const float x = mono[base + i];
+            sumSq += static_cast<double>(x) * static_cast<double>(x);
+            diffSum += std::fabs(static_cast<double>(x - prev));
+            prev = x;
+            ++counted;
+        }
+        if (counted > 0) {
+            winRms[static_cast<size_t>(w)] = static_cast<float>(std::sqrt(sumSq / counted));
+            winDensity[static_cast<size_t>(w)] = static_cast<float>(diffSum / counted);
+        }
+    }
+
+    // 75th-percentile RMS reflects the main body of the song rather than quiet fades.
+    std::vector<float> sortedRms = winRms;
+    std::sort(sortedRms.begin(), sortedRms.end());
+    const float bodyRms = sortedRms[static_cast<size_t>(numWins * 3 / 4)];
+    if (bodyRms < 1e-4f) {
+        return;
+    }
+
+    std::vector<float> sortedDens = winDensity;
+    std::sort(sortedDens.begin(), sortedDens.end());
+    const float bodyDens = sortedDens[static_cast<size_t>(numWins * 3 / 4)];
+
+    // Map RMS (~0.02 quiet .. ~0.35 loud club master) + transient density into 0..1 energy.
+    const float rmsNorm = std::clamp((bodyRms - 0.025f) / 0.28f, 0.0f, 1.0f);
+    const float densNorm = std::clamp((bodyDens - 0.01f) / 0.16f, 0.0f, 1.0f);
+    out.energy = std::clamp(0.72f * rmsNorm + 0.28f * densNorm, 0.0f, 1.0f);
+
+    // Intro end & Outro start: sustained crossings of 60% of main body RMS.
+    if (numWins >= 20) {
+        const float threshold = bodyRms * 0.60f;
+        const int64_t sustainWins = 3;
+        const int64_t maxIntroWin = numWins * 2 / 5;
+        const int64_t minOutroWin = numWins * 3 / 5;
+
+        for (int64_t w = 0; w <= maxIntroWin - sustainWins; ++w) {
+            bool allAbove = true;
+            for (int64_t k = 0; k < sustainWins; ++k) {
+                if (winRms[static_cast<size_t>(w + k)] < threshold) {
+                    allAbove = false;
+                    break;
+                }
+            }
+            if (allAbove) {
+                if (w > 0) {
+                    out.introEndMs = static_cast<float>(w * 1000L);
+                }
+                break;
+            }
+        }
+
+        for (int64_t w = numWins - sustainWins; w >= minOutroWin; --w) {
+            bool allAbove = true;
+            for (int64_t k = 0; k < sustainWins; ++k) {
+                if (winRms[static_cast<size_t>(w + k)] < threshold) {
+                    allAbove = false;
+                    break;
+                }
+            }
+            if (allAbove) {
+                const int64_t endWin = w + sustainWins;
+                if (endWin < numWins - 1) {
+                    out.outroStartMs = static_cast<float>(endWin * 1000L);
+                }
+                break;
+            }
+        }
+    }
 }
 
 } // namespace
@@ -306,8 +428,6 @@ AnalysisResult analyzeTrackPcm(
         return result;
     }
 
-    // Downsample ratio if needed? Keep native rate for accurate Goertzel & onset math,
-    // just convert stereo interleaved PCM to mono once on the background thread.
     std::vector<float> mono(static_cast<size_t>(frameCount));
     for (int64_t i = 0; i < frameCount; ++i) {
         const int64_t base = i * 2;
@@ -317,6 +437,7 @@ AnalysisResult analyzeTrackPcm(
 
     estimateBpmAndOffset(mono.data(), frameCount, sampleRate, result);
     estimateKey(mono.data(), frameCount, sampleRate, result);
+    estimateEnergyAndStructure(mono.data(), frameCount, sampleRate, result);
     return result;
 }
 

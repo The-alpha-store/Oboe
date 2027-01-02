@@ -29,6 +29,10 @@ object MediaStoreScanner {
           add(MediaStore.Audio.Media.ARTIST)
           add(MediaStore.Audio.Media.ALBUM)
           add(MediaStore.Audio.Media.DURATION)
+          add(MediaStore.Audio.Media.DATE_ADDED)
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            add(MediaStore.Audio.Media.GENRE)
+          }
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             add(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
             add(MediaStore.Audio.Media.RELATIVE_PATH)
@@ -51,6 +55,13 @@ object MediaStoreScanner {
           val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
           val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
           val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+          val dateAddedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+          val genreCol =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+              cursor.getColumnIndex(MediaStore.Audio.Media.GENRE)
+            } else {
+              -1
+            }
           val bucketCol =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
               cursor.getColumnIndex(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
@@ -103,6 +114,11 @@ object MediaStoreScanner {
               }
 
             val rawAlbum = cursor.getString(albumCol).orEmpty().trim()
+            val rawGenre = if (genreCol >= 0) cursor.getString(genreCol)?.trim() else null
+            val genre =
+              rawGenre?.takeIf { it.isNotEmpty() && !it.equals("<unknown>", ignoreCase = true) }
+            val dateAddedSec = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol).coerceAtLeast(0L) else 0L
+
             val bucketName = if (bucketCol >= 0) cursor.getString(bucketCol).orEmpty().trim() else ""
             val relPath =
               if (relPathCol >= 0) {
@@ -135,6 +151,8 @@ object MediaStoreScanner {
                 artist = artist,
                 folder = folder,
                 durationMs = durationMs,
+                genre = genre,
+                dateAddedSec = dateAddedSec,
               )
             )
           }

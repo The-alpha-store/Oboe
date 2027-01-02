@@ -53,7 +53,10 @@ public:
         float& outBpm,
         float& outBeatOffsetMs,
         int32_t& outKeyIndex,
-        float& outConfidence
+        float& outConfidence,
+        float& outEnergy,
+        float& outIntroEndMs,
+        float& outOutroStartMs
     );
     int64_t finishTrackLoad(int32_t deckIndex);
     bool publishTrackLoad(int32_t deckIndex);

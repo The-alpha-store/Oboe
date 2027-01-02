@@ -104,14 +104,22 @@ Java_com_example_audio_NativeAudioEngine_nativeAnalyzeStagingTrack(
     jfloatArray outArray
 ) {
     auto* engine = fromHandle(handle);
-    if (!engine || !outArray || env->GetArrayLength(outArray) < 4) return;
+    if (!engine || !outArray) return;
+    const jsize outLen = env->GetArrayLength(outArray);
+    if (outLen < 4) return;
     float bpm = 0.0f;
     float beatOffsetMs = 0.0f;
     int32_t keyIndex = -1;
     float confidence = 0.0f;
-    if (engine->analyzeStagingTrack(deckIndex, bpm, beatOffsetMs, keyIndex, confidence)) {
-        jfloat data[4] = {bpm, beatOffsetMs, static_cast<jfloat>(keyIndex), confidence};
-        env->SetFloatArrayRegion(outArray, 0, 4, data);
+    float energy = -1.0f;
+    float introEndMs = -1.0f;
+    float outroStartMs = -1.0f;
+    if (engine->analyzeStagingTrack(deckIndex, bpm, beatOffsetMs, keyIndex, confidence, energy, introEndMs, outroStartMs)) {
+        jfloat data[7] = {
+            bpm, beatOffsetMs, static_cast<jfloat>(keyIndex), confidence,
+            energy, introEndMs, outroStartMs
+        };
+        env->SetFloatArrayRegion(outArray, 0, outLen >= 7 ? 7 : 4, data);
     }
 }
 
@@ -451,7 +459,8 @@ Java_com_example_audio_NativeAudioEngine_nativeAnalyzeTrack(
     jint sampleRate,
     jfloatArray outArray
 ) {
-    if (!pcmStereoArray || !outArray || frameCount <= 0 || env->GetArrayLength(outArray) < 4) {
+    const jsize outLen = outArray ? env->GetArrayLength(outArray) : 0;
+    if (!pcmStereoArray || !outArray || frameCount <= 0 || outLen < 4) {
         return;
     }
     const jsize requiredSamples = static_cast<jsize>(frameCount * 2);
@@ -467,13 +476,16 @@ Java_com_example_audio_NativeAudioEngine_nativeAnalyzeTrack(
         decklab::analyzeTrackPcm(pcmPtr, frameCount, sampleRate);
     env->ReleaseFloatArrayElements(pcmStereoArray, pcmPtr, JNI_ABORT);
 
-    jfloat data[4] = {
+    jfloat data[7] = {
         res.bpm,
         res.beatOffsetMs,
         static_cast<jfloat>(res.keyIndex),
-        res.confidence
+        res.confidence,
+        res.energy,
+        res.introEndMs,
+        res.outroStartMs
     };
-    env->SetFloatArrayRegion(outArray, 0, 4, data);
+    env->SetFloatArrayRegion(outArray, 0, outLen >= 7 ? 7 : 4, data);
 }
 
 JNIEXPORT void JNICALL

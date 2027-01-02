@@ -203,7 +203,7 @@ private fun DeckFxBank(
           color = accentColor,
         )
         Text(
-          text = bpm?.let { String.format(Locale.US, "%.1f BPM", it) } ?: "124.0 BPM",
+          text = bpm?.let { String.format(Locale.US, "%.1f BPM", it) } ?: "-- BPM",
           style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp),
           color = TextMuted,
         )

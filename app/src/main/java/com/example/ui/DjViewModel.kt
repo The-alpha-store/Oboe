@@ -9,23 +9,37 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioDecoder
 import com.example.audio.AudioEngineInfo
+import com.example.audio.BatchAnalysisProgress
 import com.example.audio.CamelotMatcher
 import com.example.audio.CamelotWheel
+import com.example.audio.EnergyGoal
+import com.example.audio.LibraryBatchAnalyzer
+import com.example.audio.LibrarySorter
 import com.example.audio.MixRecorder
 import com.example.audio.NativeAudioEngine
 import com.example.audio.OfflineStemSplitter
 import com.example.audio.RecordingFormat
+import com.example.audio.ReferenceTrackSpec
+import com.example.audio.ScoredTrackMatch
+import com.example.audio.SmartTrackMatcher
+import com.example.audio.SortDirection
+import com.example.audio.SortPreference
+import com.example.audio.TrackGroup
+import com.example.audio.TrackSortField
 import com.example.data.DeckLabDatabase
 import com.example.data.HotCueEntity
 import com.example.data.LibraryRepository
 import com.example.data.LoopEntity
 import com.example.data.SamplerPadEntity
 import com.example.data.SessionHistoryEntity
+import com.example.data.SortPreferencesStore
 import com.example.data.TrackEntity
+import com.example.data.TransitionFeedbackEntity
 import com.example.gl.CameraPreset
 import com.example.gl.Deck3DSnapshot
 import com.example.gl.Stage3DState
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,6 +49,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -108,10 +125,16 @@ data class DeckUiState(
   val bpm: Float? = null,
   val musicalKey: String? = null,
   val beatOffsetMs: Long = 0L,
+  val energy: Float? = null,
+  val introEndMs: Long? = null,
+  val outroStartMs: Long? = null,
+  val genre: String? = null,
+  val bpmUserEdited: Boolean = false,
+  val keyUserEdited: Boolean = false,
   val hotCues: List<HotCueEntity> = emptyList(),
   val loopInMs: Long? = null,
   val loopOutMs: Long? = null,
-  val activeLoopBeats: Int? = null,
+  val activeLoopBeats: Float? = null,
   val isLoopActive: Boolean = false,
   val keyLockEnabled: Boolean = false,
   val keyLockAvailable: Boolean = false,
@@ -232,12 +255,20 @@ data class LibraryUiState(
   val referenceDeckLabel: String? = null,
   val referenceKey: String? = null,
   val referenceBpm: Float? = null,
+  val referenceEnergy: Float? = null,
   val isScanning: Boolean = false,
   val totalTracks: Int = 0,
+  val analyzedCount: Int = 0,
+  val duplicateCopiesHidden: Int = 0,
   val filteredTracks: List<TrackEntity> = emptyList(),
+  val groupedTracks: List<TrackGroup> = emptyList(),
+  val topSuggestions: List<ScoredTrackMatch> = emptyList(),
   val availableKeys: List<String> = emptyList(),
   val statusMessage: String? = null,
   val sortAlphabetically: Boolean = false,
+  val sortPreference: SortPreference = SortPreference(),
+  val energyGoal: EnergyGoal = EnergyGoal.KEEP,
+  val analysisProgress: BatchAnalysisProgress = BatchAnalysisProgress(),
 )
 
 data class DjConsoleUiState(
@@ -324,58 +355,172 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
   private val _uiState = MutableStateFlow(DjConsoleUiState())
   val uiState: StateFlow<DjConsoleUiState> = _uiState.asStateFlow()
 
+  private val prefsStore = SortPreferencesStore(appContext)
   private val _allTracks = MutableStateFlow<List<TrackEntity>>(emptyList())
+  private val _analyzedCount = MutableStateFlow(0)
+  private val _transitionFeedback = MutableStateFlow<Map<Pair<String, String>, TransitionFeedbackEntity>>(emptyMap())
   private val _searchQuery = MutableStateFlow("")
   private val _bpmFilter = MutableStateFlow(BpmFilter.ALL)
   private val _keyFilter = MutableStateFlow<String?>(null)
   private val _matchFilterEnabled = MutableStateFlow(false)
-  private val _sortAZ = MutableStateFlow(false)
+  private val _sortPreference = MutableStateFlow(prefsStore.loadSortPreference())
+  private val _energyGoal = MutableStateFlow(prefsStore.loadEnergyGoal())
+  private val _analysisProgress = MutableStateFlow(BatchAnalysisProgress())
   private val _isScanning = MutableStateFlow(false)
   private val _scanStatus = MutableStateFlow<String?>(null)
   private val _sessionHistory = MutableStateFlow<List<SessionHistoryEntity>>(emptyList())
   val sessionHistory: StateFlow<List<SessionHistoryEntity>> = _sessionHistory.asStateFlow()
   private val stemSplitter = OfflineStemSplitter()
+  private var batchAnalyzer: LibraryBatchAnalyzer? = null
+  private var batchAnalysisJob: Job? = null
+  private var autoMixJob: Job? = null
 
-  private data class DeckRef(val label: String, val key: String?, val bpm: Float?)
+  private data class DeckRef(
+    val label: String,
+    val uri: String?,
+    val title: String?,
+    val artist: String?,
+    val key: String?,
+    val bpm: Float?,
+    val energy: Float?,
+    val genre: String?,
+    val durationMs: Long,
+  )
+
+  // Compact snapshot isolating library computation from 60Hz playhead/VU meter updates!
+  private data class DeckMatchSnapshot(
+    val refDeck: DeckRef?,
+    val loadedUris: Set<String>,
+    val loadedDupKeys: Set<String>,
+  )
+
+  private val deckMatchSnapshotFlow =
+    _uiState.map { console ->
+      val ref = selectReferenceDeck(console)
+      val loaded = buildSet {
+        console.deckA.trackUri?.let { add(it) }
+        console.deckB.trackUri?.let { add(it) }
+      }
+      val dupKeys = buildSet {
+        listOf(console.deckA, console.deckB).forEach { d ->
+          if (d.trackUri != null && d.trackName != null) {
+            add(
+              LibrarySorter.duplicateGroupKey(
+                TrackEntity(
+                  uri = d.trackUri,
+                  title = d.trackName,
+                  artist = d.trackArtist ?: "",
+                  folder = "",
+                  durationMs = (d.durationSeconds * 1000f).toLong(),
+                )
+              )
+            )
+          }
+        }
+      }
+      DeckMatchSnapshot(ref, loaded, dupKeys)
+    }.distinctUntilChanged()
+
+  private data class LibraryFilterTuple(
+    val query: String,
+    val bpmFilter: BpmFilter,
+    val keyFilter: String?,
+    val matchEnabled: Boolean,
+    val sortPref: SortPreference,
+    val energyGoal: EnergyGoal,
+  )
+
+  private data class LibraryMetaTuple(
+    val isScanning: Boolean,
+    val scanStatus: String?,
+    val analyzedCount: Int,
+    val analysisProgress: BatchAnalysisProgress,
+  )
 
   val libraryUiState: StateFlow<LibraryUiState> =
     combine(
       _allTracks,
-      combine(_searchQuery, _bpmFilter, _keyFilter, _matchFilterEnabled, _sortAZ) { q, b, k, m, az ->
-        LibraryFilterTuple(q, b, k, m, az)
+      combine(_searchQuery, _bpmFilter, _keyFilter, _matchFilterEnabled, _sortPreference) { q, b, k, m, sp ->
+        LibraryFilterTuple(q, b, k, m, sp, _energyGoal.value)
+      }.combine(_energyGoal) { tuple, goal -> tuple.copy(energyGoal = goal) },
+      combine(_isScanning, _scanStatus, _analyzedCount, _analysisProgress) { s, m, ac, ap ->
+        LibraryMetaTuple(s, m, ac, ap)
       },
-      combine(_isScanning, _scanStatus) { s, m -> s to m },
-      _uiState,
-    ) { tracks, filter, scanState, console ->
-      val refDeck = selectReferenceDeck(console)
+      deckMatchSnapshotFlow,
+      _transitionFeedback,
+    ) { tracks, filter, meta, matchSnap, feedbackMap ->
+      val refDeck = matchSnap.refDeck
       val trimmed = filter.query.trim().lowercase()
+
+      // Filter first before sorting/grouping for maximum speed with 5,000+ songs.
       val filteredRaw =
-        tracks.filter { track ->
-          val matchesQuery =
-            trimmed.isEmpty() ||
-              track.title.lowercase().contains(trimmed) ||
-              track.artist.lowercase().contains(trimmed) ||
-              track.folder.lowercase().contains(trimmed)
-          val matchesBpm = filter.bpmFilter.matches(track.bpm)
-          val matchesKey = filter.keyFilter == null || track.musicalKey == filter.keyFilter
-          val matchesHarmonic =
-            !filter.matchEnabled ||
-              (refDeck != null &&
-                CamelotMatcher.isFullMatch(
-                  referenceKey = refDeck.key,
-                  referenceBpm = refDeck.bpm,
-                  candidateKey = track.musicalKey,
-                  candidateBpm = track.bpm,
-                ))
-          matchesQuery && matchesBpm && matchesKey && matchesHarmonic
+        if (trimmed.isEmpty() && filter.bpmFilter == BpmFilter.ALL && filter.keyFilter == null && !filter.matchEnabled) {
+          tracks
+        } else {
+          tracks.filter { track ->
+            val matchesQuery =
+              trimmed.isEmpty() ||
+                track.title.lowercase().contains(trimmed) ||
+                track.artist.lowercase().contains(trimmed) ||
+                track.folder.lowercase().contains(trimmed) ||
+                (track.genre?.lowercase()?.contains(trimmed) == true)
+            val matchesBpm = filter.bpmFilter.matches(track.bpm)
+            val matchesKey = filter.keyFilter == null || track.musicalKey == filter.keyFilter
+            val matchesHarmonic =
+              !filter.matchEnabled ||
+                (refDeck != null &&
+                  SmartTrackMatcher.scoreCandidate(
+                    reference = ReferenceTrackSpec(
+                      uri = refDeck.uri,
+                      artist = refDeck.artist,
+                      bpm = refDeck.bpm,
+                      musicalKey = refDeck.key,
+                      energy = refDeck.energy,
+                      genre = refDeck.genre,
+                    ),
+                    candidate = track,
+                    energyGoal = filter.energyGoal,
+                    feedback = refDeck.uri?.let { feedbackMap[it to track.uri] },
+                  ).score >= 60)
+            matchesQuery && matchesBpm && matchesKey && matchesHarmonic
+          }
         }
-      val filtered =
-        if (filter.sortAZ) filteredRaw.sortedBy { it.title.lowercase() } else filteredRaw
+
+      val groupedRaw =
+        if (filter.sortPref.groupDuplicates) {
+          LibrarySorter.groupDuplicates(filteredRaw)
+        } else {
+          filteredRaw.map { TrackGroup(primary = it, duplicates = emptyList()) }
+        }
+      val hiddenDupes = (filteredRaw.size - groupedRaw.size).coerceAtLeast(0)
+      val sortedGroups = LibrarySorter.sortGroups(groupedRaw, filter.sortPref)
+      val primaryTracks = sortedGroups.map { it.primary }
+
+      val topSuggestions =
+        if (refDeck != null) {
+          SmartTrackMatcher.rankTopSuggestions(
+            reference = ReferenceTrackSpec(
+              uri = refDeck.uri,
+              artist = refDeck.artist,
+              bpm = refDeck.bpm,
+              musicalKey = refDeck.key,
+              energy = refDeck.energy,
+              genre = refDeck.genre,
+            ),
+            tracks = tracks,
+            loadedDeckUris = matchSnap.loadedUris,
+            loadedDuplicateKeys = matchSnap.loadedDupKeys,
+            energyGoal = filter.energyGoal,
+            feedbackByPair = feedbackMap,
+            limit = 10,
+          )
+        } else {
+          emptyList()
+        }
+
       val availableKeys =
         tracks.mapNotNull { it.musicalKey }.distinct().sortedBy { key ->
-          val num = key.dropLast(1).toIntOrNull() ?: 99
-          val mode = if (key.endsWith("A")) 0 else 1
-          num * 2 + mode
+          LibrarySorter.camelotSortOrder(key) ?: 99
         }
 
       LibraryUiState(
@@ -386,26 +531,28 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         referenceDeckLabel = refDeck?.label,
         referenceKey = refDeck?.key,
         referenceBpm = refDeck?.bpm,
-        isScanning = scanState.first,
+        referenceEnergy = refDeck?.energy,
+        isScanning = meta.isScanning,
         totalTracks = tracks.size,
-        filteredTracks = filtered,
+        analyzedCount = meta.analyzedCount,
+        duplicateCopiesHidden = hiddenDupes,
+        filteredTracks = primaryTracks,
+        groupedTracks = sortedGroups,
+        topSuggestions = topSuggestions,
         availableKeys = availableKeys,
-        statusMessage = scanState.second,
-        sortAlphabetically = filter.sortAZ,
+        statusMessage = meta.scanStatus,
+        sortAlphabetically = filter.sortPref.primary == TrackSortField.TITLE && filter.sortPref.primaryDirection == SortDirection.ASC,
+        sortPreference = filter.sortPref,
+        energyGoal = filter.energyGoal,
+        analysisProgress = meta.analysisProgress,
       )
-    }.stateIn(
-      scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(5_000),
-      initialValue = LibraryUiState(),
-    )
-
-  private data class LibraryFilterTuple(
-    val query: String,
-    val bpmFilter: BpmFilter,
-    val keyFilter: String?,
-    val matchEnabled: Boolean,
-    val sortAZ: Boolean,
-  )
+    }
+      .flowOn(Dispatchers.Default)
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = LibraryUiState(),
+      )
 
   private fun selectReferenceDeck(state: DjConsoleUiState): DeckRef? {
     val a = state.deckA
@@ -414,12 +561,24 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
       when {
         a.isPlaying && !b.isPlaying -> a
         b.isPlaying && !a.isPlaying -> b
-        a.isPlaying && b.isPlaying -> a
-        a.bpm != null || a.musicalKey != null -> a
-        b.bpm != null || b.musicalKey != null -> b
+        a.isPlaying && b.isPlaying -> if (state.crossfader <= 0f) a else b
+        a.isLoaded -> a
+        b.isLoaded -> b
         else -> null
       }
-    return chosen?.let { DeckRef(it.label, it.musicalKey, it.effectiveBpm ?: it.bpm) }
+    return chosen?.let {
+      DeckRef(
+        label = it.label,
+        uri = it.trackUri,
+        title = it.trackName,
+        artist = it.trackArtist,
+        key = it.musicalKey,
+        bpm = it.effectiveBpm ?: it.bpm,
+        energy = it.energy,
+        genre = it.genre,
+        durationMs = (it.durationSeconds * 1000f).toLong(),
+      )
+    }
   }
 
   private var telemetryJob: Job? = null
@@ -445,7 +604,6 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
       delay(150L)
       if (isCleared) return@launch
       val repo = getRepository()
-      repo.deduplicateTracks()
       val recordings = MixRecorder.listRecordings(appContext)
       _uiState.update { it.copy(recordedFiles = recordings) }
 
@@ -457,6 +615,16 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
       launch {
         repo.sessionHistory.collect { history ->
           _sessionHistory.value = history
+        }
+      }
+      launch {
+        repo.analyzedCount.collect { count ->
+          _analyzedCount.value = count
+        }
+      }
+      launch {
+        repo.transitionFeedback.collect { list ->
+          _transitionFeedback.value = list.associateBy { it.fromUri to it.toUri }
         }
       }
 
@@ -937,7 +1105,151 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun toggleLibrarySortAZ() {
-    _sortAZ.value = !_sortAZ.value
+    val cur = _sortPreference.value
+    val next =
+      if (cur.primary == TrackSortField.TITLE) {
+        cur.copy(primaryDirection = cur.primaryDirection.toggled())
+      } else {
+        cur.copy(primary = TrackSortField.TITLE, primaryDirection = SortDirection.ASC)
+      }
+    updateSortPreference(next)
+  }
+
+  fun setPrimarySortField(field: TrackSortField) {
+    val cur = _sortPreference.value
+    val next =
+      if (cur.primary == field) {
+        cur.copy(primaryDirection = cur.primaryDirection.toggled())
+      } else {
+        val defaultDir =
+          when (field) {
+            TrackSortField.DATE_ADDED, TrackSortField.MOST_PLAYED, TrackSortField.RECENTLY_PLAYED -> SortDirection.DESC
+            else -> SortDirection.ASC
+          }
+        cur.copy(
+          primary = field,
+          primaryDirection = defaultDir,
+          secondary = cur.secondary?.takeIf { it != field },
+        )
+      }
+    updateSortPreference(next)
+  }
+
+  fun setSecondarySortField(field: TrackSortField?) {
+    val cur = _sortPreference.value
+    val next =
+      when {
+        field == null || field == cur.primary -> cur.copy(secondary = null)
+        cur.secondary == field -> cur.copy(secondaryDirection = cur.secondaryDirection.toggled())
+        else -> cur.copy(secondary = field, secondaryDirection = SortDirection.ASC)
+      }
+    updateSortPreference(next)
+  }
+
+  fun toggleGroupDuplicates() {
+    val cur = _sortPreference.value
+    updateSortPreference(cur.copy(groupDuplicates = !cur.groupDuplicates))
+  }
+
+  private fun updateSortPreference(pref: SortPreference) {
+    _sortPreference.value = pref
+    prefsStore.saveSortPreference(pref)
+  }
+
+  fun setEnergyGoal(goal: EnergyGoal) {
+    _energyGoal.value = goal
+    prefsStore.saveEnergyGoal(goal)
+  }
+
+  fun skipSuggestion(trackUri: String) {
+    val refUri = selectReferenceDeck(_uiState.value)?.uri ?: return
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().recordTransitionSkipped(refUri, trackUri)
+    }
+    _uiState.update { it.copy(infoBannerMessage = "Got it — we'll suggest this pair less often.") }
+  }
+
+  fun toggleLibraryAnalysis(context: Context) {
+    val runningJob = batchAnalysisJob
+    if (runningJob?.isActive == true) {
+      batchAnalyzer?.requestStop()
+      runningJob.cancel()
+      batchAnalysisJob = null
+      _analysisProgress.value = BatchAnalysisProgress(isRunning = false)
+      _uiState.update { it.copy(infoBannerMessage = "Background library analysis stopped.") }
+      return
+    }
+    val engine = audioEngine ?: return
+    if (!engine.isNativeAvailable) {
+      _uiState.update { it.copy(infoBannerMessage = "Native engine unavailable for analysis.") }
+      return
+    }
+    val ctx = context.applicationContext
+    batchAnalysisJob =
+      viewModelScope.launch {
+        val repo = getRepository()
+        val analyzer =
+          LibraryBatchAnalyzer(
+            context = ctx,
+            repository = repo,
+            engine = engine,
+            isPlaybackActive = { _uiState.value.deckA.isPlaying || _uiState.value.deckB.isPlaying },
+          )
+        batchAnalyzer = analyzer
+        val progressJob = launch {
+          analyzer.progress.collect { p -> _analysisProgress.value = p }
+        }
+        try {
+          analyzer.runAnalysisPass()
+          val done = analyzer.progress.value
+          if (done.totalCount > 0) {
+            _uiState.update {
+              it.copy(infoBannerMessage = "Analyzed ${done.analyzedCount}/${done.totalCount} tracks.")
+            }
+          }
+        } finally {
+          progressJob.cancel()
+          if (batchAnalyzer === analyzer) {
+            batchAnalyzer = null
+            batchAnalysisJob = null
+            _analysisProgress.value = BatchAnalysisProgress(isRunning = false)
+          }
+        }
+      }
+  }
+
+  fun updateLibraryTrackMetadata(
+    trackUri: String,
+    newBpm: Float?,
+    newKey: String?,
+    bpmChanged: Boolean,
+    keyChanged: Boolean,
+  ) {
+    val sanitizedBpm = newBpm?.takeIf { it in 40f..240f }
+    val sanitizedKey = newKey?.takeIf { it in CamelotWheel.ALL_CAMELOT_KEYS }
+    viewModelScope.launch(Dispatchers.IO) {
+      val repo = getRepository()
+      if (bpmChanged) repo.saveUserBpm(trackUri, sanitizedBpm)
+      if (keyChanged) repo.saveUserKey(trackUri, sanitizedKey)
+    }
+    // Keep live decks in sync if this URI is loaded on A or B.
+    listOf(NativeAudioEngine.DECK_A, NativeAudioEngine.DECK_B).forEach { idx ->
+      val deck = getDeck(idx)
+      if (deck.trackUri == trackUri) {
+        updateDeck(idx) {
+          it.copy(
+            bpm = if (bpmChanged) sanitizedBpm else it.bpm,
+            musicalKey = if (keyChanged) sanitizedKey else it.musicalKey,
+            bpmUserEdited = if (bpmChanged) true else it.bpmUserEdited,
+            keyUserEdited = if (keyChanged) true else it.keyUserEdited,
+            isSynced = if (bpmChanged && sanitizedBpm == null) false else it.isSynced,
+          )
+        }
+        if (bpmChanged && sanitizedBpm != null) {
+          audioEngine?.setFxBpm(idx, sanitizedBpm * deck.pitchRate)
+        }
+      }
+    }
   }
 
   // ---- Track Loading & Offline Background Analysis ----
@@ -1024,6 +1336,12 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                     bpm = earlyBpm,
                     musicalKey = existingRecord.musicalKey,
                     beatOffsetMs = existingRecord.beatOffsetMs,
+                    energy = existingRecord.energy,
+                    introEndMs = existingRecord.introEndMs,
+                    outroStartMs = existingRecord.outroStartMs,
+                    genre = existingRecord.genre,
+                    bpmUserEdited = existingRecord.bpmUserEdited,
+                    keyUserEdited = existingRecord.keyUserEdited,
                     hotCues = savedCues,
                     loopInMs = savedLoop?.inPositionMs,
                     loopOutMs = savedLoop?.outPositionMs,
@@ -1103,20 +1421,31 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                     val analysisMs = SystemClock.elapsedRealtime() - analysisStart
                     Log.i("DeckLabTiming", "Deck $deckIndex analysis finished in ${analysisMs}ms (ok=${analysis != null})")
                     if (analysis != null) {
-                      val bpm = analysis.bpm
-                      val key = analysis.camelotKey
-                      val offset = analysis.beatOffsetMs
-                      repo.saveAnalysis(uriStr, bpm, key, offset)
+                      val bpm = if (existingRecord.bpmUserEdited) existingRecord.bpm else analysis.bpm
+                      val key = if (existingRecord.keyUserEdited) existingRecord.musicalKey else analysis.camelotKey
+                      val offset = if (existingRecord.bpmUserEdited) existingRecord.beatOffsetMs else analysis.beatOffsetMs
+                      repo.saveAnalysis(
+                        uri = uriStr,
+                        bpm = analysis.bpm,
+                        musicalKey = analysis.camelotKey,
+                        beatOffsetMs = analysis.beatOffsetMs,
+                        energy = analysis.energy,
+                        introEndMs = analysis.introEndMs,
+                        outroStartMs = analysis.outroStartMs,
+                      )
                       if (loadGenerations[deckIndex] != gen) return@launch
                       updateDeck(deckIndex) {
                         it.copy(
                           isAnalyzing = false,
-                          bpm = bpm ?: it.bpm,
-                          musicalKey = key ?: it.musicalKey,
-                          beatOffsetMs = if (bpm != null) offset else it.beatOffsetMs,
+                          bpm = if (it.bpmUserEdited) it.bpm else (bpm ?: it.bpm),
+                          musicalKey = if (it.keyUserEdited) it.musicalKey else (key ?: it.musicalKey),
+                          beatOffsetMs = if (!it.bpmUserEdited && bpm != null) offset else it.beatOffsetMs,
+                          energy = analysis.energy ?: it.energy,
+                          introEndMs = analysis.introEndMs ?: it.introEndMs,
+                          outroStartMs = analysis.outroStartMs ?: it.outroStartMs,
                         )
                       }
-                      bpm?.let { engine.setFxBpm(deckIndex, it * getDeck(deckIndex).pitchRate) }
+                      getDeck(deckIndex).bpm?.let { engine.setFxBpm(deckIndex, it * getDeck(deckIndex).pitchRate) }
                     } else {
                       updateDeck(deckIndex) { it.copy(isAnalyzing = false) }
                     }
@@ -1349,11 +1678,11 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun onAutoLoop(deckIndex: Int, beats: Int) {
+  fun onAutoLoop(deckIndex: Int, beats: Float) {
     val deck = getDeck(deckIndex)
     val uri = deck.trackUri ?: return
     val bpm = deck.bpm ?: return
-    if (bpm <= 0f) return
+    if (bpm <= 0f || beats <= 0f) return
 
     if (deck.isLoopActive && deck.activeLoopBeats == beats) {
       onExitLoop(deckIndex)
@@ -1366,17 +1695,88 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     val startMs =
       (if (currentMs >= offsetMs) offsetMs + round((currentMs - offsetMs) / beatMs) * beatMs else currentMs)
         .coerceAtLeast(0.0)
-    val maxMs = (deck.durationSeconds * 1000.0).coerceAtLeast(startMs + 100.0)
-    val endMs = (startMs + beatMs * beats).coerceAtMost(maxMs)
-    if (endMs <= startMs + 40.0) return
+    val maxMs = (deck.durationSeconds * 1000.0).coerceAtLeast(startMs + 60.0)
+    val endMs = (startMs + beatMs * beats.toDouble()).coerceAtMost(maxMs)
+    if (endMs <= startMs + 25.0) return
 
     audioEngine?.setLoopRangeMs(deckIndex, startMs, endMs, true)
     updateDeck(deckIndex) {
       it.copy(loopInMs = startMs.toLong(), loopOutMs = endMs.toLong(), activeLoopBeats = beats, isLoopActive = true)
     }
+    val label = formatBeatLoopLabel(beats)
     viewModelScope.launch {
-      getRepository().saveLoop(LoopEntity(trackUri = uri, inPositionMs = startMs.toLong(), outPositionMs = endMs.toLong(), beatLength = beats, label = "${beats}B"))
+      getRepository().saveLoop(
+        LoopEntity(
+          trackUri = uri,
+          inPositionMs = startMs.toLong(),
+          outPositionMs = endMs.toLong(),
+          beatLength = beats.toInt().takeIf { beats >= 1f },
+          label = "${label}B",
+        )
+      )
     }
+  }
+
+  private fun formatBeatLoopLabel(beats: Float): String =
+    when {
+      beats == 0.125f -> "1/8"
+      beats == 0.25f -> "1/4"
+      beats == 0.5f -> "1/2"
+      beats % 1f == 0f -> beats.toInt().toString()
+      else -> String.format(Locale.US, "%.2f", beats)
+    }
+
+  fun updateDeckBpm(deckIndex: Int, newBpm: Float?) {
+    val deck = getDeck(deckIndex)
+    val uri = deck.trackUri ?: return
+    updateLibraryTrackMetadata(uri, newBpm, deck.musicalKey, bpmChanged = true, keyChanged = false)
+    val sanitized = newBpm?.takeIf { it in 40f..240f }
+    _uiState.update {
+      it.copy(
+        infoBannerMessage =
+          if (sanitized != null) {
+            "Deck ${deck.label} BPM saved: ${String.format(Locale.US, "%.1f", sanitized)} (locked)."
+          } else {
+            "Deck ${deck.label} BPM cleared (locked)."
+          }
+      )
+    }
+  }
+
+  fun updateDeckMetadata(
+    deckIndex: Int,
+    newBpm: Float?,
+    newKey: String?,
+    bpmChanged: Boolean,
+    keyChanged: Boolean,
+  ) {
+    val deck = getDeck(deckIndex)
+    val uri = deck.trackUri ?: return
+    updateLibraryTrackMetadata(uri, newBpm, newKey, bpmChanged, keyChanged)
+    val parts = buildList {
+      if (bpmChanged) add(newBpm?.let { "${String.format(Locale.US, "%.1f", it)} BPM" } ?: "BPM --")
+      if (keyChanged) add(newKey ?: "Key --")
+    }
+    if (parts.isNotEmpty()) {
+      _uiState.update {
+        it.copy(infoBannerMessage = "Saved Deck ${deck.label}: ${parts.joinToString(", ")}")
+      }
+    }
+  }
+
+  fun toggleKeyLock(deckIndex: Int) {
+    val deck = getDeck(deckIndex)
+    if (!deck.keyLockAvailable) {
+      _uiState.update {
+        it.copy(
+          infoBannerMessage = "Key Lock unavailable in this build (time-stretcher library not linked)."
+        )
+      }
+      return
+    }
+    val next = !deck.keyLockEnabled
+    audioEngine?.setKeyLock(deckIndex, next)
+    updateDeck(deckIndex) { it.copy(keyLockEnabled = next) }
   }
 
   fun onExitLoop(deckIndex: Int) {
@@ -1471,8 +1871,12 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     audioEngine?.setPlaying(deckIndex, nextPlaying)
     updateDeck(deckIndex) { it.copy(isPlaying = nextPlaying) }
     if (nextPlaying && deck.trackUri != null && deck.trackName != null) {
+      val otherDeck = getDeck(1 - deckIndex)
+      val fromUri = if (otherDeck.isPlaying) otherDeck.trackUri else null
       viewModelScope.launch(Dispatchers.IO) {
-        getRepository().logSessionPlay(
+        val repo = getRepository()
+        repo.recordTrackPlayed(deck.trackUri)
+        repo.logSessionPlay(
           SessionHistoryEntity(
             trackUri = deck.trackUri,
             title = deck.trackName,
@@ -1482,6 +1886,9 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
             musicalKey = deck.musicalKey,
           )
         )
+        if (fromUri != null) {
+          repo.recordTransitionMixed(fromUri, deck.trackUri)
+        }
       }
     }
   }
@@ -1823,6 +2230,111 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     updateDeck(deckIndex) { it.copy(errorMessage = null) }
   }
 
+  /**
+   * Auto Mix: uses the exact same SmartTrackMatcher top-10 ranking as the Suggestions panel.
+   * Picks the #1 candidate, loads it into the idle/faded-out deck, matches tempo (when both BPMs
+   * are known, honoring half/double-time), starts playback, swaps bass & crossfades, and records
+   * the pair as mixed for learning.
+   */
+  fun triggerAutoMix(context: Context) {
+    if (autoMixJob?.isActive == true) {
+      autoMixJob?.cancel()
+      autoMixJob = null
+      _uiState.update { it.copy(infoBannerMessage = "Auto Mix cancelled.") }
+      return
+    }
+    val console = _uiState.value
+    val top = libraryUiState.value.topSuggestions.firstOrNull()
+    if (top == null) {
+      _uiState.update { it.copy(infoBannerMessage = "No matching track found for Auto Mix.") }
+      return
+    }
+    val outgoingIdx =
+      when {
+        console.deckA.isPlaying && !console.deckB.isPlaying -> NativeAudioEngine.DECK_A
+        console.deckB.isPlaying && !console.deckA.isPlaying -> NativeAudioEngine.DECK_B
+        console.crossfader <= 0f -> NativeAudioEngine.DECK_A
+        else -> NativeAudioEngine.DECK_B
+      }
+    val incomingIdx = 1 - outgoingIdx
+    val outgoing = getDeck(outgoingIdx)
+    val nextTrack = top.track
+    val targetXf = if (incomingIdx == NativeAudioEngine.DECK_A) -1f else 1f
+    val startXf = console.crossfader
+
+    _uiState.update {
+      it.copy(infoBannerMessage = "Auto Mix (${top.score}%): ${nextTrack.title} — ${top.reason}")
+    }
+    loadTrackFromLibrary(context, incomingIdx, nextTrack)
+
+    autoMixJob =
+      viewModelScope.launch {
+        // Wait up to 8s until incoming track becomes playable on the deck.
+        var waited = 0L
+        while (waited < 8_000L) {
+          val inc = getDeck(incomingIdx)
+          if (inc.trackUri == nextTrack.uri && inc.isLoaded && !inc.isLoading) break
+          delay(120L)
+          waited += 120L
+        }
+        val inc = getDeck(incomingIdx)
+        if (inc.trackUri != nextTrack.uri || !inc.isLoaded || inc.isLoading) {
+          _uiState.update { it.copy(infoBannerMessage = "Auto Mix timed out loading next track.") }
+          autoMixJob = null
+          return@launch
+        }
+
+        // Match tempo only when both BPMs are known (honors half/double-time multiplier).
+        val outEffBpm = outgoing.effectiveBpm ?: outgoing.bpm
+        val incBpm = inc.bpm
+        if (outEffBpm != null && outEffBpm > 0f && incBpm != null && incBpm > 0f) {
+          val rate = (outEffBpm / (incBpm * top.matchedBpmMultiplier)).coerceIn(0.5f, 2.0f)
+          audioEngine?.setPitch(incomingIdx, rate)
+          audioEngine?.setFxBpm(incomingIdx, incBpm * rate)
+          updateDeck(incomingIdx) { it.copy(pitchRate = rate, isSynced = true) }
+        }
+
+        // Start incoming deck & record transition for learning.
+        audioEngine?.setPlaying(incomingIdx, true)
+        updateDeck(incomingIdx) { it.copy(isPlaying = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+          val repo = getRepository()
+          repo.recordTrackPlayed(nextTrack.uri)
+          outgoing.trackUri?.let { fromUri -> repo.recordTransitionMixed(fromUri, nextTrack.uri) }
+        }
+
+        // Smooth crossfade + bass swap across configured autoFadeDurationSec.
+        val durationMs = _uiState.value.autoFadeDurationSec.coerceIn(2, 12) * 1000L
+        val stepMs = 30L
+        val steps = (durationMs / stepMs).coerceAtLeast(1L)
+        _uiState.update { it.copy(autoFadeActive = true) }
+        for (i in 1..steps) {
+          val t = i.toFloat() / steps.toFloat()
+          val smooth = t * t * (3f - 2f * t)
+          val xf = startXf + (targetXf - startXf) * smooth
+          audioEngine?.setCrossfader(xf)
+          // Bass swap: smoothly cut outgoing low EQ and raise incoming low EQ across midpoint.
+          val outLowDb = (-18f * smooth).coerceIn(-18f, 0f)
+          val inLowDb = (-18f * (1f - smooth)).coerceIn(-18f, 0f)
+          val curOut = getDeck(outgoingIdx)
+          val curIn = getDeck(incomingIdx)
+          audioEngine?.setEq(outgoingIdx, outLowDb, curOut.eqMidDb, curOut.eqHighDb)
+          audioEngine?.setEq(incomingIdx, inLowDb, curIn.eqMidDb, curIn.eqHighDb)
+          _uiState.update { it.copy(crossfader = xf) }
+          delay(stepMs)
+        }
+        audioEngine?.setCrossfader(targetXf)
+        val curOut = getDeck(outgoingIdx)
+        val curIn = getDeck(incomingIdx)
+        audioEngine?.setEq(outgoingIdx, 0f, curOut.eqMidDb, curOut.eqHighDb)
+        audioEngine?.setEq(incomingIdx, 0f, curIn.eqMidDb, curIn.eqHighDb)
+        updateDeck(outgoingIdx) { it.copy(eqLowDb = 0f) }
+        updateDeck(incomingIdx) { it.copy(eqLowDb = 0f) }
+        _uiState.update { it.copy(crossfader = targetXf, autoFadeActive = false) }
+        autoMixJob = null
+      }
+  }
+
   override fun onCleared() {
     isCleared = true
     val engine = audioEngine
@@ -1832,6 +2344,9 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
       runCatching { activeRecorder?.finish() }
     }
     autoFadeJob?.cancel()
+    autoMixJob?.cancel()
+    batchAnalyzer?.requestStop()
+    batchAnalysisJob?.cancel()
     recordingJob?.cancel()
     telemetryJob?.cancel()
     loadJobs.forEach { it?.cancel() }

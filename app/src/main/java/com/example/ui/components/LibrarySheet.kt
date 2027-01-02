@@ -14,7 +14,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,29 +39,33 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,17 +75,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import com.example.audio.rememberAlbumArt
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.audio.CamelotMatchType
 import com.example.audio.CamelotMatcher
+import com.example.audio.EnergyGoal
+import com.example.audio.TrackGroup
+import com.example.audio.TrackSortField
+import com.example.audio.rememberAlbumArt
 import com.example.data.SessionHistoryEntity
 import com.example.data.TrackEntity
 import com.example.ui.BpmFilter
@@ -97,12 +107,19 @@ import com.example.ui.theme.DeckSurface
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.HairlineSubtle
 import com.example.ui.theme.MeterGreen
+import com.example.ui.theme.MeterYellow
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private enum class LibraryTab {
+  TRACKS,
+  TOP_10,
+  HISTORY,
+}
 
 private fun requiredAudioPermission(): String {
   return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -113,8 +130,9 @@ private fun requiredAudioPermission(): String {
 }
 
 /**
- * Translucent slide-over library overlay drawer docked on the right side so Deck A
- * and the Center Mixer remain visibly alive underneath while browsing and loading tracks.
+ * Compact slide-over library overlay drawer optimized for phone landscape and 5,000+ songs.
+ * Features multi-key sorting, duplicate grouping, background library analysis progress,
+ * Top 10 smart suggestions with learning & Auto Mix, and inline BPM/Key editing.
  */
 @Composable
 fun LibraryOverlayDrawer(
@@ -125,7 +143,14 @@ fun LibraryOverlayDrawer(
   onBpmFilterChange: (BpmFilter) -> Unit,
   onKeyFilterChange: (String?) -> Unit,
   onToggleMatchFilter: () -> Unit,
-  onToggleSortAZ: () -> Unit = {},
+  onPrimarySortChange: (TrackSortField) -> Unit = {},
+  onSecondarySortChange: (TrackSortField?) -> Unit = {},
+  onToggleGroupDuplicates: () -> Unit = {},
+  onEnergyGoalChange: (EnergyGoal) -> Unit = {},
+  onSkipSuggestion: (String) -> Unit = {},
+  onToggleAnalyzeLibrary: () -> Unit = {},
+  onAutoMix: () -> Unit = {},
+  onEditTrackMetadata: (TrackEntity) -> Unit = {},
   onScanRequest: () -> Unit,
   onLoadToA: (TrackEntity) -> Unit,
   onLoadToB: (TrackEntity) -> Unit,
@@ -137,8 +162,10 @@ fun LibraryOverlayDrawer(
   if (visible) {
     BackHandler(onBack = onDismiss)
   }
-  var showHistoryTab by remember { mutableStateOf(false) }
+  var activeTab by remember { mutableStateOf(LibraryTab.TRACKS) }
   var splitViewMode by remember { mutableStateOf(false) }
+  var showSecondaryMenu by remember { mutableStateOf(false) }
+  var expandedDuplicateUri by remember { mutableStateOf<String?>(null) }
 
   val context = LocalContext.current
   val permission = remember { requiredAudioPermission() }
@@ -151,13 +178,10 @@ fun LibraryOverlayDrawer(
   val permissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       hasPermission = granted
-      if (granted) {
-        onScanRequest()
-      }
+      if (granted) onScanRequest()
     }
 
   Box(modifier = Modifier.fillMaxSize()) {
-    // Soft translucent scrim allowing live decks & VU meters to stay visible underneath.
     AnimatedVisibility(
       visible = visible,
       enter = fadeIn(tween(130)),
@@ -166,7 +190,7 @@ fun LibraryOverlayDrawer(
       Box(
         modifier =
           Modifier.fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.42f))
+            .background(Color.Black.copy(alpha = 0.44f))
             .clickable(
               interactionSource = remember { MutableInteractionSource() },
               indication = null,
@@ -175,7 +199,6 @@ fun LibraryOverlayDrawer(
       )
     }
 
-    // Translucent slide-over right panel.
     AnimatedVisibility(
       visible = visible,
       enter =
@@ -193,638 +216,808 @@ fun LibraryOverlayDrawer(
       Column(
         modifier =
           Modifier.fillMaxHeight()
-            .fillMaxWidth(if (splitViewMode && !showHistoryTab) 0.94f else 0.56f)
-            .widthIn(min = 300.dp, max = if (splitViewMode && !showHistoryTab) 960.dp else 460.dp)
-            .padding(top = 6.dp, bottom = 6.dp, end = 6.dp, start = if (splitViewMode && !showHistoryTab) 6.dp else 0.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(DeckSurface.copy(alpha = 0.92f))
-            .border(1.dp, DeckACyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .fillMaxWidth(if (splitViewMode && activeTab == LibraryTab.TRACKS) 0.94f else 0.64f)
+            .widthIn(min = 340.dp, max = if (splitViewMode && activeTab == LibraryTab.TRACKS) 980.dp else 560.dp)
+            .padding(top = 4.dp, bottom = 4.dp, end = 4.dp, start = if (splitViewMode && activeTab == LibraryTab.TRACKS) 4.dp else 0.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(DeckSurface.copy(alpha = 0.94f))
+            .border(1.dp, DeckACyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
             .clickable(
               interactionSource = remember { MutableInteractionSource() },
               indication = null,
               onClick = {},
             )
-            .padding(top = 10.dp)
+            .padding(top = 6.dp)
             .testTag("library_drawer"),
       ) {
-      // Compact Row 1: Title + count + inline LIBRARY/HISTORY tabs + actions
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-      ) {
-        Icon(
-          imageVector = Icons.Filled.LibraryMusic,
-          contentDescription = null,
-          tint = DeckACyan,
-          modifier = Modifier.size(16.dp),
-        )
-        Text(
-          text = "${state.filteredTracks.size}/${state.totalTracks}",
-          style = MaterialTheme.typography.labelSmall,
-          color = TextPrimary,
-          maxLines = 1,
-        )
-
-        // Inline segmented tab switcher
-        Surface(
-          onClick = { showHistoryTab = false },
-          shape = RoundedCornerShape(7.dp),
-          color = if (!showHistoryTab) DeckACyanContainer else ControlWell,
-          border = BorderStroke(0.8.dp, if (!showHistoryTab) DeckACyan else HairlineSubtle),
-          modifier = Modifier.height(30.dp).testTag("library_tab_tracks"),
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Text(
-              text = "TRACKS",
-              style = MaterialTheme.typography.labelSmall,
-              color = if (!showHistoryTab) DeckACyan else TextSecondary,
-            )
-          }
-        }
-        Surface(
-          onClick = { showHistoryTab = true },
-          shape = RoundedCornerShape(7.dp),
-          color = if (showHistoryTab) DeckBAmberContainer else ControlWell,
-          border = BorderStroke(0.8.dp, if (showHistoryTab) DeckBAmber else HairlineSubtle),
-          modifier = Modifier.height(30.dp).testTag("library_tab_history"),
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Icon(
-              Icons.Filled.History,
-              contentDescription = null,
-              tint = if (showHistoryTab) DeckBAmber else TextSecondary,
-              modifier = Modifier.size(12.dp),
-            )
-            Text(
-              text = "${history.size}",
-              style = MaterialTheme.typography.labelSmall,
-              color = if (showHistoryTab) DeckBAmber else TextSecondary,
-            )
-          }
-        }
-
-        if (state.statusMessage != null && !showHistoryTab) {
-          Text(
-            text = state.statusMessage,
-            style = MaterialTheme.typography.labelSmall,
-            color = MeterGreen,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-          )
-        } else {
-          Spacer(modifier = Modifier.weight(1f))
-        }
-
-        if (showHistoryTab && history.isNotEmpty()) {
-          IconButton(
-            onClick = onClearHistory,
-            modifier = Modifier.size(32.dp).testTag("history_clear_button"),
-          ) {
-            Icon(
-              Icons.Filled.DeleteOutline,
-              contentDescription = "Clear session history",
-              tint = TextSecondary,
-              modifier = Modifier.size(16.dp),
-            )
-          }
-        }
-        if (!showHistoryTab) {
-          Surface(
-            onClick = onToggleSortAZ,
-            shape = RoundedCornerShape(7.dp),
-            color = if (state.sortAlphabetically) DeckACyanContainer else ControlWell,
-            border = BorderStroke(0.8.dp, if (state.sortAlphabetically) DeckACyan else HairlineBorder),
-            modifier = Modifier.height(30.dp).testTag("library_sort_az_button"),
-          ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp)) {
-              Icon(
-                Icons.Filled.SortByAlpha,
-                contentDescription = "Sort A to Z",
-                tint = if (state.sortAlphabetically) DeckACyan else TextSecondary,
-                modifier = Modifier.size(14.dp),
-              )
-            }
-          }
-          Surface(
-            onClick = { splitViewMode = !splitViewMode },
-            shape = RoundedCornerShape(7.dp),
-            color = if (splitViewMode) DeckBAmberContainer else ControlWell,
-            border = BorderStroke(0.8.dp, if (splitViewMode) DeckBAmber else HairlineBorder),
-            modifier = Modifier.height(30.dp).testTag("library_split_mode_button"),
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier.padding(horizontal = 7.dp),
-              horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-              Icon(
-                Icons.Filled.ViewColumn,
-                contentDescription = "Toggle dual deck split library",
-                tint = if (splitViewMode) DeckBAmber else TextSecondary,
-                modifier = Modifier.size(14.dp),
-              )
-              Text(
-                text = "SPLIT",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (splitViewMode) DeckBAmber else TextSecondary,
-              )
-            }
-          }
-        }
-        OutlinedButton(
-          onClick = {
-            if (hasPermission) onScanRequest() else permissionLauncher.launch(permission)
-          },
-          enabled = !state.isScanning,
-          shape = RoundedCornerShape(7.dp),
-          border = BorderStroke(0.8.dp, DeckACyan.copy(alpha = 0.6f)),
-          contentPadding = PaddingValues(horizontal = 8.dp),
-          modifier = Modifier.height(30.dp).testTag("library_scan_button"),
-        ) {
-          if (state.isScanning) {
-            CircularProgressIndicator(modifier = Modifier.size(12.dp), color = DeckACyan, strokeWidth = 1.8.dp)
-          } else {
-            Icon(
-              imageVector = Icons.Filled.Refresh,
-              contentDescription = stringResource(R.string.library_scan),
-              tint = DeckACyan,
-              modifier = Modifier.size(14.dp),
-            )
-          }
-          Spacer(modifier = Modifier.width(3.dp))
-          Text(
-            text = stringResource(if (state.isScanning) R.string.library_scanning else R.string.library_scan),
-            style = MaterialTheme.typography.labelSmall,
-            color = DeckACyan,
-          )
-        }
-        IconButton(
-          onClick = onDismiss,
-          modifier = Modifier.size(32.dp).testTag("library_close_button"),
+        // Ultra-compact Row 1: Count + 3 tabs + Analyze + Split + Scan + Close
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           Icon(
-            imageVector = Icons.Filled.Close,
-            contentDescription = "Close library",
-            tint = TextSecondary,
-            modifier = Modifier.size(18.dp),
+            imageVector = Icons.Filled.LibraryMusic,
+            contentDescription = null,
+            tint = DeckACyan,
+            modifier = Modifier.size(15.dp),
           )
-        }
-      }
+          Text(
+            text = "${state.groupedTracks.size}/${state.totalTracks}",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = TextPrimary,
+            maxLines = 1,
+          )
 
-      if (showHistoryTab) {
-        Spacer(modifier = Modifier.height(4.dp))
-        HorizontalDivider(color = HairlineSubtle, thickness = 1.dp)
-        if (history.isEmpty()) {
-          Box(
-            modifier = Modifier.fillMaxWidth().padding(32.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              text = "Tracks played this session will appear here automatically.",
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-            )
-          }
-        } else {
-          LazyColumn(
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-          ) {
-            items(items = history, key = { it.id }) { entry ->
-              SessionHistoryRow(
-                entry = entry,
-                onLoadToA = { onLoadHistoryToA(entry) },
-                onLoadToB = { onLoadHistoryToB(entry) },
-              )
+          LibraryTabPill(
+            label = "TRACKS",
+            selected = activeTab == LibraryTab.TRACKS,
+            accent = DeckACyan,
+            container = DeckACyanContainer,
+            testTag = "library_tab_tracks",
+            onClick = { activeTab = LibraryTab.TRACKS },
+          )
+          LibraryTabPill(
+            label = "TOP 10",
+            selected = activeTab == LibraryTab.TOP_10,
+            accent = MeterGreen,
+            container = MeterGreen.copy(alpha = 0.22f),
+            icon = Icons.Filled.AutoAwesome,
+            testTag = "library_tab_top10",
+            onClick = { activeTab = LibraryTab.TOP_10 },
+          )
+          LibraryTabPill(
+            label = "${history.size}",
+            selected = activeTab == LibraryTab.HISTORY,
+            accent = DeckBAmber,
+            container = DeckBAmberContainer,
+            icon = Icons.Filled.History,
+            testTag = "library_tab_history",
+            onClick = { activeTab = LibraryTab.HISTORY },
+          )
+
+          Spacer(modifier = Modifier.weight(1f))
+
+          if (activeTab == LibraryTab.HISTORY && history.isNotEmpty()) {
+            IconButton(
+              onClick = onClearHistory,
+              modifier = Modifier.minimumInteractiveComponentSize().size(32.dp).testTag("history_clear_button"),
+            ) {
+              Icon(Icons.Filled.DeleteOutline, contentDescription = "Clear history", tint = TextSecondary, modifier = Modifier.size(16.dp))
             }
           }
-        }
-      } else {
 
-      // Compact Row 2: Slim Search Input + single horizontal strip of MATCH, BPM, and Key pills
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        Row(
-          modifier =
-            Modifier.weight(if (splitViewMode) 0.42f else 0.52f)
-              .height(34.dp)
-              .clip(RoundedCornerShape(8.dp))
-              .background(ControlWell)
-              .border(0.8.dp, if (state.searchQuery.isNotEmpty()) DeckACyan else HairlineBorder, RoundedCornerShape(8.dp))
-              .padding(horizontal = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-          Icon(Icons.Filled.Search, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(15.dp))
-          androidx.compose.foundation.text.BasicTextField(
-            value = state.searchQuery,
-            onValueChange = onSearchQueryChange,
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary),
-            cursorBrush = androidx.compose.ui.graphics.SolidColor(DeckACyan),
-            decorationBox = { innerTextField ->
-              Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                if (state.searchQuery.isEmpty()) {
-                  Text(
-                    text = "Search title, artist, folder…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+          if (activeTab != LibraryTab.HISTORY) {
+            val analyzing = state.analysisProgress.isRunning
+            val paused = state.analysisProgress.isPausedForPlayback
+            Surface(
+              onClick = onToggleAnalyzeLibrary,
+              shape = RoundedCornerShape(6.dp),
+              color = when {
+                paused -> MeterYellow.copy(alpha = 0.2f)
+                analyzing -> MeterGreen.copy(alpha = 0.2f)
+                else -> ControlWell
+              },
+              border = BorderStroke(
+                0.8.dp,
+                when {
+                  paused -> MeterYellow
+                  analyzing -> MeterGreen
+                  else -> HairlineBorder
+                },
+              ),
+              modifier = Modifier.minimumInteractiveComponentSize().height(28.dp).testTag("library_analyze_button"),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+              ) {
+                if (analyzing && !paused) {
+                  CircularProgressIndicator(modifier = Modifier.size(10.dp), color = MeterGreen, strokeWidth = 1.6.dp)
+                } else {
+                  Icon(
+                    imageVector = Icons.Filled.Analytics,
+                    contentDescription = "Analyze library",
+                    tint = if (paused) MeterYellow else if (analyzing) MeterGreen else TextSecondary,
+                    modifier = Modifier.size(13.dp),
                   )
                 }
-                innerTextField()
-              }
-            },
-            modifier = Modifier.weight(1f).testTag("library_search_input"),
-          )
-          if (state.searchQuery.isNotEmpty()) {
-            Icon(
-              imageVector = Icons.Filled.Close,
-              contentDescription = "Clear search",
-              tint = TextSecondary,
-              modifier = Modifier.size(15.dp).clickable { onSearchQueryChange("") },
-            )
-          }
-        }
-
-        Row(
-          modifier = Modifier.weight(if (splitViewMode) 0.58f else 0.48f).horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          val hasRef = state.referenceKey != null || state.referenceBpm != null
-          val matchLabel =
-            if (hasRef && state.referenceDeckLabel != null) {
-              val keyPart = state.referenceKey?.let { " $it" }.orEmpty()
-              "MATCH ${state.referenceDeckLabel}$keyPart"
-            } else {
-              "MATCH"
-            }
-          Surface(
-            onClick = { if (hasRef || state.matchFilterEnabled) onToggleMatchFilter() },
-            shape = RoundedCornerShape(7.dp),
-            color = if (state.matchFilterEnabled) MeterGreen.copy(alpha = 0.22f) else ControlWell,
-            border = BorderStroke(0.8.dp, if (state.matchFilterEnabled) MeterGreen else if (hasRef) MeterGreen.copy(alpha = 0.48f) else HairlineBorder),
-            modifier = Modifier.height(30.dp).testTag("library_match_chip"),
-          ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-              Text(
-                text = matchLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (state.matchFilterEnabled) MeterGreen else if (hasRef) MeterGreen.copy(alpha = 0.85f) else TextMuted,
-              )
-            }
-          }
-
-          BpmFilter.entries.forEach { filter ->
-            val selected = state.bpmFilter == filter
-            Surface(
-              onClick = { onBpmFilterChange(filter) },
-              shape = RoundedCornerShape(7.dp),
-              color = if (selected) DeckACyanContainer else ControlWell,
-              border = BorderStroke(0.8.dp, if (selected) DeckACyan else HairlineBorder),
-              modifier = Modifier.height(30.dp),
-            ) {
-              Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp)) {
                 Text(
-                  text = filter.label,
-                  style = MaterialTheme.typography.labelSmall,
-                  color = if (selected) DeckACyan else TextSecondary,
+                  text = when {
+                    paused -> "PAUSED"
+                    analyzing -> "STOP"
+                    else -> "ANALYZE"
+                  },
+                  style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                  color = if (paused) MeterYellow else if (analyzing) MeterGreen else TextSecondary,
+                  maxLines = 1,
                 )
               }
             }
           }
 
-          if (state.availableKeys.isNotEmpty()) {
-            state.availableKeys.forEach { key ->
-              val selected = state.keyFilter == key
-              Surface(
-                onClick = { onKeyFilterChange(key) },
-                shape = RoundedCornerShape(7.dp),
-                color = if (selected) DeckBAmberContainer else ControlWell,
-                border = BorderStroke(0.8.dp, if (selected) DeckBAmber else HairlineBorder),
-                modifier = Modifier.height(30.dp),
+          if (activeTab == LibraryTab.TRACKS) {
+            Surface(
+              onClick = { splitViewMode = !splitViewMode },
+              shape = RoundedCornerShape(6.dp),
+              color = if (splitViewMode) DeckBAmberContainer else ControlWell,
+              border = BorderStroke(0.8.dp, if (splitViewMode) DeckBAmber else HairlineBorder),
+              modifier = Modifier.minimumInteractiveComponentSize().height(28.dp).testTag("library_split_mode_button"),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
               ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp)) {
-                  Text(
-                    text = key,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) DeckBAmber else TextSecondary,
+                Icon(
+                  Icons.Filled.ViewColumn,
+                  contentDescription = "Toggle dual deck split library",
+                  tint = if (splitViewMode) DeckBAmber else TextSecondary,
+                  modifier = Modifier.size(13.dp),
+                )
+                Text(
+                  text = "SPLIT",
+                  style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                  color = if (splitViewMode) DeckBAmber else TextSecondary,
+                )
+              }
+            }
+          }
+
+          OutlinedButton(
+            onClick = { if (hasPermission) onScanRequest() else permissionLauncher.launch(permission) },
+            enabled = !state.isScanning,
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(0.8.dp, DeckACyan.copy(alpha = 0.6f)),
+            contentPadding = PaddingValues(horizontal = 6.dp),
+            modifier = Modifier.minimumInteractiveComponentSize().height(28.dp).testTag("library_scan_button"),
+          ) {
+            if (state.isScanning) {
+              CircularProgressIndicator(modifier = Modifier.size(10.dp), color = DeckACyan, strokeWidth = 1.6.dp)
+            } else {
+              Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.library_scan), tint = DeckACyan, modifier = Modifier.size(13.dp))
+            }
+            Spacer(modifier = Modifier.width(3.dp))
+            Text(
+              text = stringResource(if (state.isScanning) R.string.library_scanning else R.string.library_scan),
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+              color = DeckACyan,
+            )
+          }
+
+          IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.minimumInteractiveComponentSize().size(32.dp).testTag("library_close_button"),
+          ) {
+            Icon(Icons.Filled.Close, contentDescription = "Close library", tint = TextSecondary, modifier = Modifier.size(17.dp))
+          }
+        }
+
+        // Inline background analysis progress strip
+        val prog = state.analysisProgress
+        if (prog.isRunning || state.statusMessage != null) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = when {
+                  prog.isPausedForPlayback -> "Paused during playback (${prog.analyzedCount}/${prog.totalCount})"
+                  prog.isRunning -> "Analyzing ${prog.analyzedCount}/${prog.totalCount}: ${prog.currentTrackTitle.orEmpty()}"
+                  else -> state.statusMessage.orEmpty()
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                color = if (prog.isPausedForPlayback) MeterYellow else MeterGreen,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              if (state.totalTracks > 0 && !prog.isRunning) {
+                Text(
+                  text = "${state.analyzedCount}/${state.totalTracks} analyzed",
+                  style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                  color = TextMuted,
+                  maxLines = 1,
+                )
+              }
+            }
+            if (prog.isRunning) {
+              LinearProgressIndicator(
+                progress = { prog.fraction },
+                color = if (prog.isPausedForPlayback) MeterYellow else MeterGreen,
+                trackColor = ControlWell,
+                modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(2.dp)),
+              )
+            }
+          }
+        }
+
+        when (activeTab) {
+          LibraryTab.HISTORY -> {
+            Spacer(modifier = Modifier.height(3.dp))
+            HorizontalDivider(color = HairlineSubtle, thickness = 1.dp)
+            if (history.isEmpty()) {
+              Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(
+                  text = "Tracks played this session will appear here automatically.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary,
+                )
+              }
+            } else {
+              LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+              ) {
+                items(items = history, key = { it.id }) { entry ->
+                  SessionHistoryRow(
+                    entry = entry,
+                    onLoadToA = { onLoadHistoryToA(entry) },
+                    onLoadToB = { onLoadHistoryToB(entry) },
                   )
+                }
+              }
+            }
+          }
+
+          LibraryTab.TOP_10 -> {
+            Spacer(modifier = Modifier.height(2.dp))
+            LibraryTopSuggestionsTab(
+              state = state,
+              onEnergyGoalChange = onEnergyGoalChange,
+              onAutoMix = onAutoMix,
+              onSkipSuggestion = onSkipSuggestion,
+              onLoadToA = onLoadToA,
+              onLoadToB = onLoadToB,
+              modifier = Modifier.weight(1f),
+            )
+          }
+
+          LibraryTab.TRACKS -> {
+            // Compact Row 2: Search + Match/BPM/Key filter chips
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+              Row(
+                modifier =
+                  Modifier.weight(if (splitViewMode) 0.40f else 0.48f)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(ControlWell)
+                    .border(0.8.dp, if (state.searchQuery.isNotEmpty()) DeckACyan else HairlineBorder, RoundedCornerShape(7.dp))
+                    .padding(horizontal = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(Icons.Filled.Search, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+                BasicTextField(
+                  value = state.searchQuery,
+                  onValueChange = onSearchQueryChange,
+                  singleLine = true,
+                  textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary, fontSize = 11.sp),
+                  cursorBrush = SolidColor(DeckACyan),
+                  decorationBox = { inner ->
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                      if (state.searchQuery.isEmpty()) {
+                        Text(
+                          text = "Search title, artist, genre…",
+                          style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                          color = TextMuted,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      }
+                      inner()
+                    }
+                  },
+                  modifier = Modifier.weight(1f).testTag("library_search_input"),
+                )
+                if (state.searchQuery.isNotEmpty()) {
+                  Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Clear search",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(14.dp).clickable { onSearchQueryChange("") },
+                  )
+                }
+              }
+
+              Row(
+                modifier = Modifier.weight(if (splitViewMode) 0.60f else 0.52f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                val hasRef = state.referenceKey != null || state.referenceBpm != null
+                val matchLabel =
+                  if (hasRef && state.referenceDeckLabel != null) {
+                    val keyPart = state.referenceKey?.let { " $it" }.orEmpty()
+                    "MATCH ${state.referenceDeckLabel}$keyPart"
+                  } else {
+                    "MATCH"
+                  }
+                CompactFilterChip(
+                  label = matchLabel,
+                  selected = state.matchFilterEnabled,
+                  accent = MeterGreen,
+                  container = MeterGreen.copy(alpha = 0.22f),
+                  enabled = hasRef || state.matchFilterEnabled,
+                  testTag = "library_match_chip",
+                  onClick = { if (hasRef || state.matchFilterEnabled) onToggleMatchFilter() },
+                )
+                BpmFilter.entries.forEach { filter ->
+                  CompactFilterChip(
+                    label = filter.label,
+                    selected = state.bpmFilter == filter,
+                    accent = DeckACyan,
+                    container = DeckACyanContainer,
+                    onClick = { onBpmFilterChange(filter) },
+                  )
+                }
+                state.availableKeys.forEach { key ->
+                  CompactFilterChip(
+                    label = key,
+                    selected = state.keyFilter == key,
+                    accent = DeckBAmber,
+                    container = DeckBAmberContainer,
+                    onClick = { onKeyFilterChange(key) },
+                  )
+                }
+              }
+            }
+
+            // Compact Row 3: Multi-key Sort bar + Secondary sort dropdown + Duplicate group toggle
+            val sortPref = state.sortPreference
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                TrackSortField.entries.forEach { field ->
+                  val isPrimary = sortPref.primary == field
+                  val label = if (isPrimary) "${field.label} ${sortPref.primaryDirection.arrow}" else field.label
+                  CompactFilterChip(
+                    label = label,
+                    selected = isPrimary,
+                    accent = DeckACyan,
+                    container = DeckACyanContainer,
+                    testTag = "sort_primary_${field.name.lowercase(Locale.US)}",
+                    onClick = { onPrimarySortChange(field) },
+                  )
+                }
+              }
+
+              Box {
+                val secLabel = sortPref.secondary?.let { "2nd: ${it.label} ${sortPref.secondaryDirection.arrow}" } ?: "2nd: —"
+                CompactFilterChip(
+                  label = secLabel,
+                  selected = sortPref.secondary != null,
+                  accent = DeckBAmber,
+                  container = DeckBAmberContainer,
+                  testTag = "sort_secondary_button",
+                  onClick = { showSecondaryMenu = true },
+                )
+                DropdownMenu(
+                  expanded = showSecondaryMenu,
+                  onDismissRequest = { showSecondaryMenu = false },
+                ) {
+                  DropdownMenuItem(
+                    text = { Text("None") },
+                    onClick = {
+                      onSecondarySortChange(null)
+                      showSecondaryMenu = false
+                    },
+                  )
+                  TrackSortField.entries.filter { it != sortPref.primary }.forEach { field ->
+                    val isSec = sortPref.secondary == field
+                    DropdownMenuItem(
+                      text = {
+                        Text(if (isSec) "${field.label} ${sortPref.secondaryDirection.arrow} (tap flips)" else field.label)
+                      },
+                      onClick = {
+                        onSecondarySortChange(field)
+                        showSecondaryMenu = false
+                      },
+                    )
+                  }
+                }
+              }
+
+              val dupLabel =
+                if (sortPref.groupDuplicates && state.duplicateCopiesHidden > 0) {
+                  "DUP -${state.duplicateCopiesHidden}"
+                } else {
+                  "GROUP"
+                }
+              CompactFilterChip(
+                label = dupLabel,
+                selected = sortPref.groupDuplicates,
+                accent = MeterGreen,
+                container = MeterGreen.copy(alpha = 0.2f),
+                testTag = "library_group_duplicates_toggle",
+                onClick = onToggleGroupDuplicates,
+              )
+            }
+
+            HorizontalDivider(color = HairlineSubtle, thickness = 1.dp)
+
+            when {
+              !hasPermission && state.totalTracks == 0 -> {
+                EmptyLibraryMessage(
+                  title = stringResource(R.string.library_permission_title),
+                  body = stringResource(R.string.library_permission_body),
+                  buttonLabel = stringResource(R.string.library_grant_permission),
+                  onButtonClick = { permissionLauncher.launch(permission) },
+                  buttonTag = "library_grant_permission_button",
+                )
+              }
+
+              state.totalTracks == 0 -> {
+                EmptyLibraryMessage(
+                  title = stringResource(R.string.library_empty_title),
+                  body = stringResource(R.string.library_empty_body),
+                )
+              }
+
+              state.groupedTracks.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(24.dp), contentAlignment = Alignment.Center) {
+                  Text(
+                    text = stringResource(R.string.library_no_matches),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                  )
+                }
+              }
+
+              splitViewMode -> {
+                Row(
+                  modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp, vertical = 5.dp),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  SplitDeckTrackColumn(
+                    deckLabel = "DECK A",
+                    accent = DeckACyan,
+                    groups = state.groupedTracks,
+                    referenceKey = state.referenceKey,
+                    referenceBpm = state.referenceBpm,
+                    onSelectTrack = onLoadToA,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                  )
+                  SplitDeckTrackColumn(
+                    deckLabel = "DECK B",
+                    accent = DeckBAmber,
+                    groups = state.groupedTracks,
+                    referenceKey = state.referenceKey,
+                    referenceBpm = state.referenceBpm,
+                    onSelectTrack = onLoadToB,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                  )
+                }
+              }
+
+              else -> {
+                LazyColumn(
+                  modifier = Modifier.fillMaxWidth().weight(1f),
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                  verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                  items(items = state.groupedTracks, key = { it.primary.uri }) { group ->
+                    val track = group.primary
+                    val keyMatch = CamelotMatcher.matchKeys(state.referenceKey, track.musicalKey)
+                    val isFullMatch =
+                      keyMatch.isCompatible && CamelotMatcher.isBpmCompatible(state.referenceBpm, track.bpm)
+                    val isExpanded = expandedDuplicateUri == track.uri
+                    LibraryTrackRow(
+                      group = group,
+                      keyMatch = keyMatch,
+                      isHarmonicMatch = isFullMatch,
+                      duplicatesExpanded = isExpanded,
+                      onToggleDuplicates = {
+                        expandedDuplicateUri = if (isExpanded) null else track.uri
+                      },
+                      onEditMetadata = onEditTrackMetadata,
+                      onLoadToA = onLoadToA,
+                      onLoadToB = onLoadToB,
+                    )
+                  }
                 }
               }
             }
           }
         }
       }
-
-      HorizontalDivider(color = HairlineSubtle, thickness = 1.dp)
-
-      when {
-        !hasPermission && state.totalTracks == 0 -> {
-          Column(
-            modifier = Modifier.fillMaxWidth().padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-          ) {
-            Icon(
-              imageVector = Icons.Filled.LibraryMusic,
-              contentDescription = null,
-              tint = DeckACyan,
-              modifier = Modifier.size(36.dp),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-              text = stringResource(R.string.library_permission_title),
-              style = MaterialTheme.typography.titleMedium,
-              color = TextPrimary,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-              text = stringResource(R.string.library_permission_body),
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            Button(
-              onClick = { permissionLauncher.launch(permission) },
-              colors =
-                ButtonDefaults.buttonColors(
-                  containerColor = DeckACyan,
-                  contentColor = ConsoleBackground,
-                ),
-              modifier = Modifier.height(48.dp).testTag("library_grant_permission_button"),
-            ) {
-              Text(
-                text = stringResource(R.string.library_grant_permission),
-                style = MaterialTheme.typography.labelMedium,
-              )
-            }
-          }
-        }
-
-        state.totalTracks == 0 -> {
-          Column(
-            modifier = Modifier.fillMaxWidth().padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-          ) {
-            Icon(
-              imageVector = Icons.Filled.LibraryMusic,
-              contentDescription = null,
-              tint = TextMuted,
-              modifier = Modifier.size(36.dp),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-              text = stringResource(R.string.library_empty_title),
-              style = MaterialTheme.typography.titleMedium,
-              color = TextPrimary,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-              text = stringResource(R.string.library_empty_body),
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-            )
-          }
-        }
-
-        state.filteredTracks.isEmpty() -> {
-          Box(
-            modifier = Modifier.fillMaxWidth().padding(32.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              text = stringResource(R.string.library_no_matches),
-              style = MaterialTheme.typography.bodyMedium,
-              color = TextSecondary,
-            )
-          }
-        }
-
-        splitViewMode -> {
-          Row(
-            modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            SplitDeckTrackColumn(
-              deckLabel = "DECK A",
-              accent = DeckACyan,
-              tracks = state.filteredTracks,
-              referenceKey = state.referenceKey,
-              referenceBpm = state.referenceBpm,
-              onSelectTrack = onLoadToA,
-              modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-            SplitDeckTrackColumn(
-              deckLabel = "DECK B",
-              accent = DeckBAmber,
-              tracks = state.filteredTracks,
-              referenceKey = state.referenceKey,
-              referenceBpm = state.referenceBpm,
-              onSelectTrack = onLoadToB,
-              modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-          }
-        }
-
-        else -> {
-          LazyColumn(
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            items(items = state.filteredTracks, key = { it.uri }) { track ->
-              val keyMatch = CamelotMatcher.matchKeys(state.referenceKey, track.musicalKey)
-              val isFullHarmonicMatch =
-                keyMatch.isCompatible &&
-                  CamelotMatcher.isBpmCompatible(state.referenceBpm, track.bpm)
-              LibraryTrackRow(
-                track = track,
-                keyMatch = keyMatch,
-                isHarmonicMatch = isFullHarmonicMatch,
-                onLoadToA = { onLoadToA(track) },
-                onLoadToB = { onLoadToB(track) },
-              )
-            }
-          }
-        }
-      }
-      } // end LIBRARY tab
     }
+  }
+}
+
+@Composable
+private fun LibraryTabPill(
+  label: String,
+  selected: Boolean,
+  accent: Color,
+  container: Color,
+  testTag: String,
+  icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+  onClick: () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(6.dp),
+    color = if (selected) container else ControlWell,
+    border = BorderStroke(0.8.dp, if (selected) accent else HairlineSubtle),
+    modifier = Modifier.minimumInteractiveComponentSize().height(28.dp).testTag(testTag),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.padding(horizontal = 7.dp),
+      horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+      if (icon != null) {
+        Icon(icon, contentDescription = null, tint = if (selected) accent else TextSecondary, modifier = Modifier.size(12.dp))
+      }
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+        color = if (selected) accent else TextSecondary,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+@Composable
+private fun CompactFilterChip(
+  label: String,
+  selected: Boolean,
+  accent: Color,
+  container: Color,
+  enabled: Boolean = true,
+  testTag: String? = null,
+  onClick: () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    enabled = enabled,
+    shape = RoundedCornerShape(6.dp),
+    color = if (selected) container else ControlWell,
+    border = BorderStroke(0.8.dp, if (selected) accent else if (enabled) HairlineBorder else HairlineSubtle),
+    modifier = Modifier
+      .minimumInteractiveComponentSize()
+      .height(25.dp)
+      .let { if (testTag != null) it.testTag(testTag) else it },
+  ) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+        color = if (selected) accent else if (enabled) TextSecondary else TextMuted,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+@Composable
+private fun EmptyLibraryMessage(
+  title: String,
+  body: String,
+  buttonLabel: String? = null,
+  onButtonClick: (() -> Unit)? = null,
+  buttonTag: String = "",
+) {
+  Column(
+    modifier = Modifier.fillMaxWidth().padding(24.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+  ) {
+    Icon(Icons.Filled.LibraryMusic, contentDescription = null, tint = DeckACyan, modifier = Modifier.size(32.dp))
+    Spacer(modifier = Modifier.height(8.dp))
+    Text(text = title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+    Spacer(modifier = Modifier.height(4.dp))
+    Text(text = body, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+    if (buttonLabel != null && onButtonClick != null) {
+      Spacer(modifier = Modifier.height(12.dp))
+      Button(
+        onClick = onButtonClick,
+        colors = ButtonDefaults.buttonColors(containerColor = DeckACyan, contentColor = ConsoleBackground),
+        modifier = Modifier.height(44.dp).testTag(buttonTag),
+      ) {
+        Text(text = buttonLabel, style = MaterialTheme.typography.labelMedium)
+      }
     }
   }
 }
 
 @Composable
 private fun LibraryTrackRow(
-  track: TrackEntity,
+  group: TrackGroup,
   keyMatch: CamelotMatchType,
   isHarmonicMatch: Boolean,
-  onLoadToA: () -> Unit,
-  onLoadToB: () -> Unit,
+  duplicatesExpanded: Boolean,
+  onToggleDuplicates: () -> Unit,
+  onEditMetadata: (TrackEntity) -> Unit,
+  onLoadToA: (TrackEntity) -> Unit,
+  onLoadToB: (TrackEntity) -> Unit,
 ) {
+  val track = group.primary
   Surface(
-    shape = RoundedCornerShape(10.dp),
+    shape = RoundedCornerShape(9.dp),
     color = if (isHarmonicMatch) MeterGreen.copy(alpha = 0.08f) else ControlWell,
-    border =
-      BorderStroke(
-        width = 1.dp,
-        color = if (isHarmonicMatch) MeterGreen.copy(alpha = 0.55f) else HairlineSubtle,
-      ),
+    border = BorderStroke(0.9.dp, if (isHarmonicMatch) MeterGreen.copy(alpha = 0.55f) else HairlineSubtle),
     modifier = Modifier.fillMaxWidth(),
   ) {
-    val albumArt = rememberAlbumArt(track.uri, targetPx = 128)
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Box(
-        modifier =
-          Modifier.size(36.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(DeckSurface)
-            .border(1.dp, HairlineBorder, RoundedCornerShape(6.dp)),
-        contentAlignment = Alignment.Center,
+    Column(modifier = Modifier.fillMaxWidth()) {
+      val albumArt = rememberAlbumArt(track.uri, targetPx = 96)
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        if (albumArt != null) {
-          Image(
-            bitmap = albumArt,
-            contentDescription = "${track.title} album art",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-          )
-        } else {
-          Icon(
-            imageVector = Icons.Filled.LibraryMusic,
-            contentDescription = null,
-            tint = TextMuted,
-            modifier = Modifier.size(18.dp),
-          )
-        }
-      }
-      Spacer(modifier = Modifier.width(10.dp))
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = track.title,
-          style = MaterialTheme.typography.titleSmall,
-          color = TextPrimary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = "${track.artist} • ${track.folder}",
-          style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalAlignment = Alignment.CenterVertically,
+        Box(
+          modifier =
+            Modifier.size(36.dp)
+              .clip(RoundedCornerShape(6.dp))
+              .background(DeckSurface)
+              .border(0.8.dp, HairlineBorder, RoundedCornerShape(6.dp)),
+          contentAlignment = Alignment.Center,
         ) {
+          if (albumArt != null) {
+            Image(
+              bitmap = albumArt,
+              contentDescription = "${track.title} album art",
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize(),
+            )
+          } else {
+            Icon(Icons.Filled.LibraryMusic, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
+          }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Text(
-            text = formatDurationMs(track.durationMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = TextMuted,
+            text = track.title,
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.sp, lineHeight = 14.sp),
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
-          Box(
-            modifier =
-              Modifier.clip(RoundedCornerShape(4.dp))
-                .background(DeckSurface)
-                .border(1.dp, HairlineBorder, RoundedCornerShape(4.dp))
-                .padding(horizontal = 5.dp, vertical = 2.dp)
+          val genrePart = track.genre?.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+          Text(
+            text = "${track.artist} • ${track.folder}$genrePart • ${formatDurationMs(track.durationMs)}",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 11.sp),
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
           ) {
-            Text(
-              text =
-                if (track.bpm != null) String.format(Locale.US, "%.1f BPM", track.bpm) else "-- BPM",
-              style = MaterialTheme.typography.labelSmall,
+            MetaBadge(
+              text = track.bpm?.let { String.format(Locale.US, "%.1f BPM", it) } ?: "-- BPM",
               color = if (track.bpm != null) DeckACyan else TextMuted,
             )
-          }
-          Box(
-            modifier =
-              Modifier.clip(RoundedCornerShape(4.dp))
-                .background(DeckSurface)
-                .border(1.dp, if (keyMatch.isCompatible) MeterGreen.copy(alpha = 0.65f) else HairlineBorder, RoundedCornerShape(4.dp))
-                .padding(horizontal = 5.dp, vertical = 2.dp)
-          ) {
-            Text(
+            MetaBadge(
               text = track.musicalKey ?: "--",
-              style = MaterialTheme.typography.labelSmall,
-              color =
-                when {
-                  keyMatch.isCompatible -> MeterGreen
-                  track.musicalKey != null -> DeckBAmber
-                  else -> TextMuted
-                },
+              color = when {
+                keyMatch.isCompatible -> MeterGreen
+                track.musicalKey != null -> DeckBAmber
+                else -> TextMuted
+              },
             )
-          }
-          if (isHarmonicMatch && keyMatch.badge != null) {
-            Box(
-              modifier =
-                Modifier.clip(RoundedCornerShape(4.dp))
-                  .background(MeterGreen.copy(alpha = 0.18f))
-                  .border(0.8.dp, MeterGreen.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-                  .padding(horizontal = 5.dp, vertical = 2.dp)
-            ) {
-              Text(
-                text = "MATCH ${keyMatch.badge}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MeterGreen,
+            MetaBadge(
+              text = track.energy?.let { formatEnergyLevel(it) } ?: "--",
+              color = if (track.energy != null) TextSecondary else TextMuted,
+            )
+            if (track.bpmUserEdited || track.keyUserEdited) {
+              Icon(
+                imageVector = Icons.Filled.Lock,
+                contentDescription = "User edited BPM or key",
+                tint = DeckBAmber,
+                modifier = Modifier.size(11.dp),
               )
+            }
+            if (group.duplicates.isNotEmpty()) {
+              Surface(
+                onClick = onToggleDuplicates,
+                shape = RoundedCornerShape(4.dp),
+                color = DeckBAmberContainer.copy(alpha = 0.6f),
+                border = BorderStroke(0.7.dp, DeckBAmber.copy(alpha = 0.6f)),
+                modifier = Modifier.minimumInteractiveComponentSize().height(18.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                  Text(
+                    text = "+${group.duplicates.size} ${if (group.duplicates.size == 1) "copy" else "copies"}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                    color = DeckBAmber,
+                    maxLines = 1,
+                  )
+                }
+              }
+            }
+            if (isHarmonicMatch && keyMatch.badge != null) {
+              MetaBadge(text = "MATCH ${keyMatch.badge}", color = MeterGreen)
             }
           }
         }
+
+        Spacer(modifier = Modifier.width(4.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+          IconButton(
+            onClick = { onEditMetadata(track) },
+            modifier = Modifier.minimumInteractiveComponentSize().size(36.dp).testTag("library_edit_meta"),
+          ) {
+            Icon(Icons.Filled.Edit, contentDescription = "Edit BPM and key", tint = TextSecondary, modifier = Modifier.size(15.dp))
+          }
+          OutlinedButton(
+            onClick = { onLoadToA(track) },
+            shape = RoundedCornerShape(7.dp),
+            border = BorderStroke(1.dp, DeckACyan.copy(alpha = 0.7f)),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = DeckACyanContainer.copy(alpha = 0.45f)),
+            contentPadding = PaddingValues(horizontal = 0.dp),
+            modifier = Modifier.minimumInteractiveComponentSize().size(width = 42.dp, height = 38.dp).testTag("library_load_a"),
+          ) {
+            Text(text = stringResource(R.string.load_to_a), style = MaterialTheme.typography.labelLarge, color = DeckACyan)
+          }
+          OutlinedButton(
+            onClick = { onLoadToB(track) },
+            shape = RoundedCornerShape(7.dp),
+            border = BorderStroke(1.dp, DeckBAmber.copy(alpha = 0.7f)),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = DeckBAmberContainer.copy(alpha = 0.45f)),
+            contentPadding = PaddingValues(horizontal = 0.dp),
+            modifier = Modifier.minimumInteractiveComponentSize().size(width = 42.dp, height = 38.dp).testTag("library_load_b"),
+          ) {
+            Text(text = stringResource(R.string.load_to_b), style = MaterialTheme.typography.labelLarge, color = DeckBAmber)
+          }
+        }
       }
 
-      Spacer(modifier = Modifier.width(8.dp))
-
-      // One-tap Load to A / B buttons (48.dp touch targets)
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedButton(
-          onClick = onLoadToA,
-          shape = RoundedCornerShape(8.dp),
-          border = BorderStroke(1.dp, DeckACyan.copy(alpha = 0.7f)),
-          colors = ButtonDefaults.outlinedButtonColors(containerColor = DeckACyanContainer.copy(alpha = 0.45f)),
-          contentPadding = PaddingValues(horizontal = 0.dp),
-          modifier = Modifier.size(48.dp).testTag("library_load_a"),
+      if (duplicatesExpanded && group.duplicates.isNotEmpty()) {
+        HorizontalDivider(color = HairlineSubtle, thickness = 0.7.dp)
+        Column(
+          modifier = Modifier.fillMaxWidth().background(DeckSurface.copy(alpha = 0.65f)).padding(horizontal = 10.dp, vertical = 4.dp),
+          verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-          Text(
-            text = stringResource(R.string.load_to_a),
-            style = MaterialTheme.typography.labelLarge,
-            color = DeckACyan,
-          )
-        }
-
-        OutlinedButton(
-          onClick = onLoadToB,
-          shape = RoundedCornerShape(8.dp),
-          border = BorderStroke(1.dp, DeckBAmber.copy(alpha = 0.7f)),
-          colors = ButtonDefaults.outlinedButtonColors(containerColor = DeckBAmberContainer.copy(alpha = 0.45f)),
-          contentPadding = PaddingValues(horizontal = 0.dp),
-          modifier = Modifier.size(48.dp).testTag("library_load_b"),
-        ) {
-          Text(
-            text = stringResource(R.string.load_to_b),
-            style = MaterialTheme.typography.labelLarge,
-            color = DeckBAmber,
-          )
+          group.duplicates.forEach { copy ->
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = "Copy • ${copy.folder} • ${copy.title}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              Text(
+                text = "A",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = DeckACyan,
+                modifier = Modifier.minimumInteractiveComponentSize().clickable { onLoadToA(copy) }.padding(horizontal = 6.dp, vertical = 2.dp),
+              )
+              Text(
+                text = "B",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = DeckBAmber,
+                modifier = Modifier.minimumInteractiveComponentSize().clickable { onLoadToB(copy) }.padding(horizontal = 6.dp, vertical = 2.dp),
+              )
+            }
+          }
         }
       }
     }
@@ -849,72 +1042,44 @@ private fun SessionHistoryRow(
   }
   val deckAccent = if (entry.deckLabel == "A") DeckACyan else DeckBAmber
   Surface(
-    shape = RoundedCornerShape(10.dp),
+    shape = RoundedCornerShape(9.dp),
     color = ControlWell,
-    border = BorderStroke(1.dp, HairlineSubtle),
+    border = BorderStroke(0.9.dp, HairlineSubtle),
     modifier = Modifier.fillMaxWidth(),
   ) {
     Row(
-      modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+      modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = entry.title,
-          style = MaterialTheme.typography.titleSmall,
-          color = TextPrimary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = "${entry.artist} • $timeLabel",
-          style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-          Box(
-            modifier =
-              Modifier.clip(RoundedCornerShape(4.dp))
-                .background(deckAccent.copy(alpha = 0.16f))
-                .border(0.8.dp, deckAccent.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-                .padding(horizontal = 5.dp, vertical = 1.dp)
-          ) {
-            Text(text = "DECK ${entry.deckLabel}", style = MaterialTheme.typography.labelSmall, color = deckAccent)
-          }
-          entry.bpm?.let { bpm ->
-            Text(
-              text = String.format(Locale.US, "%.1f BPM", bpm),
-              style = MaterialTheme.typography.labelSmall,
-              color = TextMuted,
-            )
-          }
-          entry.musicalKey?.let { key ->
-            Text(text = key, style = MaterialTheme.typography.labelSmall, color = MeterGreen)
-          }
+        Text(text = entry.title, style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.sp), color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text = "${entry.artist} • $timeLabel", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp), color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(modifier = Modifier.height(2.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+          MetaBadge(text = "DECK ${entry.deckLabel}", color = deckAccent)
+          MetaBadge(text = entry.bpm?.let { String.format(Locale.US, "%.1f BPM", it) } ?: "-- BPM", color = if (entry.bpm != null) DeckACyan else TextMuted)
+          MetaBadge(text = entry.musicalKey ?: "--", color = if (entry.musicalKey != null) MeterGreen else TextMuted)
         }
       }
-      Spacer(modifier = Modifier.width(8.dp))
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      Spacer(modifier = Modifier.width(6.dp))
+      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedButton(
           onClick = onLoadToA,
-          shape = RoundedCornerShape(8.dp),
+          shape = RoundedCornerShape(7.dp),
           border = BorderStroke(1.dp, DeckACyan.copy(alpha = 0.7f)),
           colors = ButtonDefaults.outlinedButtonColors(containerColor = DeckACyanContainer.copy(alpha = 0.45f)),
           contentPadding = PaddingValues(horizontal = 0.dp),
-          modifier = Modifier.size(48.dp),
+          modifier = Modifier.minimumInteractiveComponentSize().size(width = 42.dp, height = 38.dp),
         ) {
           Text(text = "A", style = MaterialTheme.typography.labelLarge, color = DeckACyan)
         }
         OutlinedButton(
           onClick = onLoadToB,
-          shape = RoundedCornerShape(8.dp),
+          shape = RoundedCornerShape(7.dp),
           border = BorderStroke(1.dp, DeckBAmber.copy(alpha = 0.7f)),
           colors = ButtonDefaults.outlinedButtonColors(containerColor = DeckBAmberContainer.copy(alpha = 0.45f)),
           contentPadding = PaddingValues(horizontal = 0.dp),
-          modifier = Modifier.size(48.dp),
+          modifier = Modifier.minimumInteractiveComponentSize().size(width = 42.dp, height = 38.dp),
         ) {
           Text(text = "B", style = MaterialTheme.typography.labelLarge, color = DeckBAmber)
         }
@@ -927,7 +1092,7 @@ private fun SessionHistoryRow(
 private fun SplitDeckTrackColumn(
   deckLabel: String,
   accent: Color,
-  tracks: List<TrackEntity>,
+  groups: List<TrackGroup>,
   referenceKey: String?,
   referenceBpm: Float?,
   onSelectTrack: (TrackEntity) -> Unit,
@@ -936,80 +1101,60 @@ private fun SplitDeckTrackColumn(
   Column(
     modifier =
       modifier
-        .clip(RoundedCornerShape(10.dp))
+        .clip(RoundedCornerShape(9.dp))
         .background(ControlWell.copy(alpha = 0.7f))
-        .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(10.dp)),
+        .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(9.dp)),
   ) {
     Row(
-      modifier =
-        Modifier.fillMaxWidth()
-          .background(accent.copy(alpha = 0.14f))
-          .padding(horizontal = 10.dp, vertical = 6.dp),
+      modifier = Modifier.fillMaxWidth().background(accent.copy(alpha = 0.14f)).padding(horizontal = 9.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      Text(
-        text = "TAP TO LOAD → $deckLabel",
-        style = MaterialTheme.typography.labelSmall,
-        color = accent,
-      )
-      Text(
-        text = "${tracks.size}",
-        style = MaterialTheme.typography.labelSmall,
-        color = TextMuted,
-      )
+      Text(text = "TAP TO LOAD → $deckLabel", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp), color = accent)
+      Text(text = "${groups.size}", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp), color = TextMuted)
     }
     HorizontalDivider(color = accent.copy(alpha = 0.25f), thickness = 1.dp)
     LazyColumn(
       modifier = Modifier.fillMaxSize(),
-      contentPadding = PaddingValues(6.dp),
-      verticalArrangement = Arrangement.spacedBy(5.dp),
+      contentPadding = PaddingValues(5.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-      items(items = tracks, key = { "${deckLabel}_${it.uri}" }) { track ->
+      items(items = groups, key = { "${deckLabel}_${it.primary.uri}" }) { group ->
+        val track = group.primary
         val keyMatch = CamelotMatcher.matchKeys(referenceKey, track.musicalKey)
         val fullMatch = keyMatch.isCompatible && CamelotMatcher.isBpmCompatible(referenceBpm, track.bpm)
         Surface(
           onClick = { onSelectTrack(track) },
-          shape = RoundedCornerShape(7.dp),
+          shape = RoundedCornerShape(6.dp),
           color = if (fullMatch) MeterGreen.copy(alpha = 0.10f) else DeckSurface.copy(alpha = 0.85f),
           border = BorderStroke(0.8.dp, if (fullMatch) MeterGreen.copy(alpha = 0.55f) else HairlineSubtle),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
           ) {
             Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = track.title,
-                style = MaterialTheme.typography.titleSmall,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
+              Text(text = track.title, style = MaterialTheme.typography.titleSmall.copy(fontSize = 11.sp), color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
               Text(
                 text = "${track.artist} • ${formatDurationMs(track.durationMs)}",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                 color = TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
             }
-            if (track.bpm != null) {
-              Text(
-                text = String.format(Locale.US, "%.0f", track.bpm),
-                style = MaterialTheme.typography.labelSmall,
-                color = accent,
-              )
-            }
-            if (track.musicalKey != null) {
-              Text(
-                text = track.musicalKey,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (keyMatch.isCompatible) MeterGreen else DeckBAmber,
-              )
-            }
+            Text(
+              text = track.bpm?.let { String.format(Locale.US, "%.0f", it) } ?: "--",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+              color = if (track.bpm != null) accent else TextMuted,
+            )
+            Text(
+              text = track.musicalKey ?: "--",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+              color = if (keyMatch.isCompatible) MeterGreen else if (track.musicalKey != null) DeckBAmber else TextMuted,
+            )
           }
         }
       }
