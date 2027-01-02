@@ -154,4 +154,68 @@ interface DjDao {
 
   @Query("DELETE FROM session_history")
   suspend fun clearSessionHistory()
+
+  // ---- Stage 5: Favourites ----
+
+  @Query("UPDATE tracks SET isFavorite = :isFavorite WHERE uri = :uri")
+  suspend fun setTrackFavorite(uri: String, isFavorite: Boolean)
+
+  // ---- Stage 5: Playlists ----
+
+  @Query("SELECT * FROM playlists ORDER BY createdAtMs DESC")
+  fun observePlaylists(): Flow<List<PlaylistEntity>>
+
+  @Query("SELECT playlistId, COUNT(*) AS trackCount FROM playlist_tracks GROUP BY playlistId")
+  fun observePlaylistTrackCounts(): Flow<List<PlaylistTrackCount>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+  @Query("UPDATE playlists SET name = :name WHERE id = :playlistId")
+  suspend fun renamePlaylist(playlistId: Long, name: String)
+
+  @Query("DELETE FROM playlists WHERE id = :playlistId")
+  suspend fun deletePlaylist(playlistId: Long)
+
+  @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
+  suspend fun nextPlaylistPosition(playlistId: Long): Int
+
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insertPlaylistTrack(entry: PlaylistTrackEntity): Long
+
+  @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackUri = :trackUri")
+  suspend fun removeTrackFromPlaylist(playlistId: Long, trackUri: String)
+
+  @Query(
+    """
+    SELECT t.* FROM tracks t
+    INNER JOIN playlist_tracks pt ON t.uri = pt.trackUri
+    WHERE pt.playlistId = :playlistId
+    ORDER BY pt.position ASC, pt.addedAtMs ASC
+    """
+  )
+  fun observeTracksForPlaylist(playlistId: Long): Flow<List<TrackEntity>>
+
+  @Query("SELECT trackUri FROM playlist_tracks WHERE playlistId = :playlistId")
+  suspend fun getTrackUrisForPlaylist(playlistId: Long): List<String>
+
+  // ---- Stage 5: Next-Up Queue ----
+
+  @Query("SELECT * FROM queue_items ORDER BY position ASC, addedAtMs ASC, id ASC")
+  fun observeQueueItems(): Flow<List<QueueItemEntity>>
+
+  @Query("SELECT * FROM queue_items ORDER BY position ASC, addedAtMs ASC, id ASC")
+  suspend fun getQueueItemsOnce(): List<QueueItemEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertQueueItem(item: QueueItemEntity): Long
+
+  @Query("UPDATE queue_items SET position = :position WHERE id = :id")
+  suspend fun updateQueueItemPosition(id: Long, position: Int)
+
+  @Query("DELETE FROM queue_items WHERE id = :id")
+  suspend fun deleteQueueItem(id: Long)
+
+  @Query("DELETE FROM queue_items")
+  suspend fun clearQueue()
 }

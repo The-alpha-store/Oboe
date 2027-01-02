@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.SkipNext
@@ -27,6 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -72,6 +74,7 @@ fun LibraryTopSuggestionsTab(
   onSkipSuggestion: (String) -> Unit,
   onLoadToA: (TrackEntity) -> Unit,
   onLoadToB: (TrackEntity) -> Unit,
+  onEnqueue: ((TrackEntity) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   Column(modifier = modifier.fillMaxWidth()) {
@@ -174,6 +177,7 @@ fun LibraryTopSuggestionsTab(
             rank = index + 1,
             suggestion = suggestion,
             onSkip = { onSkipSuggestion(suggestion.track.uri) },
+            onEnqueue = onEnqueue?.let { fn -> { fn(suggestion.track) } },
             onLoadToA = { onLoadToA(suggestion.track) },
             onLoadToB = { onLoadToB(suggestion.track) },
           )
@@ -188,6 +192,7 @@ private fun LibrarySuggestionRow(
   rank: Int,
   suggestion: ScoredTrackMatch,
   onSkip: () -> Unit,
+  onEnqueue: (() -> Unit)?,
   onLoadToA: () -> Unit,
   onLoadToB: () -> Unit,
 ) {
@@ -319,7 +324,20 @@ private fun LibrarySuggestionRow(
 
       Spacer(modifier = Modifier.width(6.dp))
 
-      Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (onEnqueue != null) {
+          IconButton(
+            onClick = onEnqueue,
+            modifier = Modifier.size(40.dp).testTag("suggestion_enqueue_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+              contentDescription = "Add to next-up queue",
+              tint = MeterGreen,
+              modifier = Modifier.size(16.dp),
+            )
+          }
+        }
         OutlinedButton(
           onClick = onSkip,
           shape = RoundedCornerShape(7.dp),

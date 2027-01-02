@@ -139,8 +139,57 @@ class LabelTextureRenderer(private val accentColorInt: Int, private val deckBadg
 }
 
 /**
+ * Uploads an optional album art Bitmap into a reusable OpenGL ES 2D texture for the 3D platter.
+ * Never performs disk I/O on the GL thread; expects pre-decoded Bitmaps from [AlbumArtCache].
+ */
+class AlbumArtTextureUploader {
+  private var textureId = 0
+  private var lastKey: String? = null
+  private var hasArt = false
+
+  fun updateIfNeeded(artKey: String?, bitmap: Bitmap?): Boolean {
+    if (bitmap == null || bitmap.isRecycled || artKey.isNullOrBlank()) {
+      hasArt = false
+      lastKey = null
+      return false
+    }
+    if (artKey == lastKey && hasArt && textureId != 0) {
+      return true
+    }
+    if (textureId == 0) {
+      val ids = IntArray(1)
+      GLES30.glGenTextures(1, ids, 0)
+      textureId = ids[0]
+      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+      GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+      GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+      GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+      GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+    } else {
+      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+    }
+    GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
+    GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+    lastKey = artKey
+    hasArt = true
+    return true
+  }
+
+  fun textureHandle(): Int = textureId
+
+  fun release() {
+    if (textureId != 0) {
+      GLES30.glDeleteTextures(1, intArrayOf(textureId), 0)
+      textureId = 0
+    }
+    lastKey = null
+    hasArt = false
+  }
+}
+
+/**
  * Generates procedural 512x128 backlit angled LCD screen textures mounted behind each 3D platter.
- * Zero external assets — drawn entirely via Android Canvas.
+ * Displays real waveform peaks when available (flat dim baseline otherwise — never fake waveforms).
  */
 class LcdScreenTextureRenderer(private val accentColorInt: Int, private val deckBadge: String) {
   private val width = 512
@@ -178,6 +227,13 @@ class LcdScreenTextureRenderer(private val accentColorInt: Int, private val deck
   private val progPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     color = accentColorInt
   }
+  private val dimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = Color.argb(115, 220, 230, 244)
+  }
+  private val playheadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = Color.WHITE
+    strokeWidth = 3f
+  }
 
   fun ensureTexture(): Int {
     if (textureId == 0) {
@@ -201,12 +257,14 @@ class LcdScreenTextureRenderer(private val accentColorInt: Int, private val deck
     progress: Float,
     remainingSec: Float,
     isLoaded: Boolean,
+    waveformPeaks: FloatArray,
   ) {
     val remInt = remainingSec.toInt().coerceAtLeast(0)
-    val progBucket = (progress.coerceIn(0f, 1f) * 60f).toInt()
+    val progBucket = (progress.coerceIn(0f, 1f) * 80f).toInt()
     val bpmStr = bpm?.let { String.format(Locale.US, "BPM:%.1f", it) } ?: "BPM:--"
     val keyStr = key ?: "--"
-    val sig = "$title|$bpmStr|$keyStr|$remInt|$progBucket|$isLoaded"
+    val peakSig = waveformPeaks.size
+    val sig = "$title|$bpmStr|$keyStr|$remInt|$progBucket|$isLoaded|$peakSig"
     if (sig == lastKey) return
     lastKey = sig
 
@@ -222,7 +280,7 @@ class LcdScreenTextureRenderer(private val accentColorInt: Int, private val deck
     val remText = if (isLoaded) String.format(Locale.US, "-%02d:%02d", remInt / 60, remInt % 60) else "--:--"
     canvas.drawText(remText, width - 18f, 74f, timePaint)
 
-    // Backlit procedural overview waveform bar + playhead cursor
+    // Backlit real overview waveform bar + playhead cursor
     val barLeft = 18f
     val barRight = width - 18f
     val barTop = 86f
@@ -230,25 +288,27 @@ class LcdScreenTextureRenderer(private val accentColorInt: Int, private val deck
     val barMid = (barTop + barBot) * 0.5f
     val maxHalf = (barBot - barTop) * 0.44f
     canvas.drawRoundRect(RectF(barLeft, barTop, barRight, barBot), 4f, 4f, trackPaint)
-    val barCount = 64
+    val barCount = 80
     val step = (barRight - barLeft) / barCount
     val clampedProg = progress.coerceIn(0f, 1f)
-    val seedBase = if (isLoaded) title.hashCode() else 42
-    val dimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(115, 220, 230, 244) }
-    val playheadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.WHITE
-      strokeWidth = 3f
-    }
+    val hasPeaks = isLoaded && waveformPeaks.isNotEmpty()
     for (i in 0 until barCount) {
       val frac = i.toFloat() / barCount
       val hVal =
-        if (!isLoaded) 0.16f
-        else {
-          val n = kotlin.math.abs(kotlin.math.sin((i + (seedBase % 17)) * 0.61f) * kotlin.math.cos((i + 3) * 0.27f)).toFloat()
-          (0.20f + n * 0.78f).coerceIn(0.18f, 1f)
+        if (!hasPeaks) {
+          0.12f
+        } else {
+          val startIdx = (i * waveformPeaks.size) / barCount
+          val endIdx = (((i + 1) * waveformPeaks.size) / barCount).coerceAtLeast(startIdx + 1).coerceAtMost(waveformPeaks.size)
+          var peak = 0f
+          for (k in startIdx until endIdx) {
+            val v = kotlin.math.abs(waveformPeaks[k])
+            if (v > peak) peak = v
+          }
+          peak.coerceIn(0.10f, 1f)
         }
-      val x0 = barLeft + i * step + 1.2f
-      val x1 = x0 + (step - 2.4f).coerceAtLeast(1.5f)
+      val x0 = barLeft + i * step + 0.9f
+      val x1 = x0 + (step - 1.8f).coerceAtLeast(1.2f)
       val hh = maxHalf * hVal
       val p = if (isLoaded && frac <= clampedProg) progPaint else dimPaint
       canvas.drawRect(x0, barMid - hh, x1, barMid + hh, p)

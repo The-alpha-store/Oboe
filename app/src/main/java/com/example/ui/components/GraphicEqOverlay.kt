@@ -7,7 +7,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -39,7 +41,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +75,8 @@ import com.example.ui.theme.TextSecondary
 /**
  * Dual 10-band Graphic Equalizer overlay (31Hz – 16KHz, ±12dB per band)
  * backed by real-time C++ biquad filters inside each Deck.
+ * - In 2D mode (`sideDrawer = false`): slides up from the bottom showing both Deck A & B side-by-side.
+ * - In 3D mode (`sideDrawer = true`): slides out from the right side so the 3D controller stays visible.
  */
 @Composable
 fun GraphicEqOverlay(
@@ -79,98 +87,211 @@ fun GraphicEqOverlay(
   onSetBand: (Int, Int, Float) -> Unit,
   onApplyPreset: (Int, Eq10Preset) -> Unit,
   onDismiss: () -> Unit,
+  sideDrawer: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   BackHandler(enabled = visible) { onDismiss() }
+  var selectedDeckTab by remember { mutableIntStateOf(0) }
 
   AnimatedVisibility(
     visible = visible,
     enter =
       fadeIn(tween(120)) +
-        slideInVertically(
-          animationSpec = spring(dampingRatio = 0.86f, stiffness = 760f, visibilityThreshold = IntOffset(0, 1)),
-        ) { it / 3 },
+        if (sideDrawer) {
+          slideInHorizontally(
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = 760f, visibilityThreshold = IntOffset(1, 0)),
+          ) { it }
+        } else {
+          slideInVertically(
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = 760f, visibilityThreshold = IntOffset(0, 1)),
+          ) { it / 3 }
+        },
     exit =
       fadeOut(tween(100)) +
-        slideOutVertically(animationSpec = tween(120, easing = FastOutSlowInEasing)) { it / 3 },
+        if (sideDrawer) {
+          slideOutHorizontally(animationSpec = tween(140, easing = FastOutSlowInEasing)) { it }
+        } else {
+          slideOutVertically(animationSpec = tween(120, easing = FastOutSlowInEasing)) { it / 3 }
+        },
     modifier = modifier,
   ) {
-    Column(
-      modifier =
-        Modifier.fillMaxWidth()
-          .padding(horizontal = 8.dp, vertical = 6.dp)
-          .clip(RoundedCornerShape(12.dp))
-          .background(Color(0xF50B0E14))
-          .border(1.dp, HairlineBorder, RoundedCornerShape(12.dp))
-          .padding(horizontal = 10.dp, vertical = 8.dp)
-          .testTag("graphic_eq_overlay"),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      // Header bar
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+    if (sideDrawer) {
+      val activeDeck = if (selectedDeckTab == 0) deckA else deckB
+      val activeAccent = if (selectedDeckTab == 0) DeckACyan else DeckBAmber
+      Column(
+        modifier =
+          Modifier.width(340.dp)
+            .fillMaxHeight()
+            .padding(top = 56.dp, bottom = 58.dp, end = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xEE0B0E14))
+            .border(1.dp, activeAccent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("graphic_eq_side_drawer"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
+        // Side drawer header
         Row(
+          modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Text(
-            text = "DUAL 10-BAND GRAPHIC EQ",
-            style = MaterialTheme.typography.titleSmall.copy(fontSize = 11.sp, letterSpacing = 1.sp),
-            color = TextPrimary,
-          )
-          Text(
-            text = "31Hz – 16KHz  •  DOUBLE-TAP SLIDER TO ZERO",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp),
-            color = TextMuted,
-          )
+          Column {
+            Text(
+              text = "10-BAND GRAPHIC EQ",
+              style = MaterialTheme.typography.titleSmall.copy(fontSize = 11.sp, letterSpacing = 1.sp),
+              color = TextPrimary,
+            )
+            Text(
+              text = "31Hz – 16KHz • 2x tap to zero",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp),
+              color = TextMuted,
+            )
+          }
+          IconButton(onClick = onDismiss, modifier = Modifier.testTag("eq_overlay_close")) {
+            Icon(
+              Icons.Filled.Close,
+              contentDescription = "Close 10-band EQ",
+              tint = TextSecondary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
         }
-        IconButton(onClick = onDismiss, modifier = Modifier.testTag("eq_overlay_close")) {
-          Icon(
-            Icons.Filled.Close,
-            contentDescription = "Close 10-band EQ",
-            tint = TextSecondary,
-            modifier = Modifier.size(18.dp),
+
+        // Deck A / Deck B switcher tabs (>= 40dp touch target)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          listOf(0 to ("DECK A" to DeckACyan), 1 to ("DECK B" to DeckBAmber)).forEach { (idx, pair) ->
+            val (label, col) = pair
+            val selected = selectedDeckTab == idx
+            val enabled = if (idx == 0) deckA.eq10Enabled else deckB.eq10Enabled
+            Surface(
+              onClick = { selectedDeckTab = idx },
+              shape = RoundedCornerShape(8.dp),
+              color = if (selected) col.copy(alpha = 0.22f) else ControlWell.copy(alpha = 0.7f),
+              border = BorderStroke(1.dp, if (selected) col else HairlineSubtle),
+              modifier = Modifier.weight(1f).height(40.dp).testTag("eq_side_tab_$idx"),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 8.dp),
+              ) {
+                Text(
+                  text = if (enabled) "$label • ON" else label,
+                  style = MaterialTheme.typography.labelMedium.copy(fontSize = 9.5.sp),
+                  color = if (selected) col else TextSecondary,
+                )
+              }
+            }
+          }
+        }
+
+        // Single tall Deck EQ Bank with dB scale
+        Row(
+          modifier = Modifier.weight(1f).fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(
+            modifier = Modifier.width(26.dp).fillMaxHeight().padding(top = 44.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
+            Text("+12", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp), color = TextMuted)
+            Text("0dB", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp), color = TextPrimary)
+            Text("-12", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp), color = TextMuted)
+          }
+          DeckEqBank(
+            deck = activeDeck,
+            accent = activeAccent,
+            onToggleEnabled = { onSetEnabled(selectedDeckTab, !activeDeck.eq10Enabled) },
+            onSetBand = { bandIdx, db -> onSetBand(selectedDeckTab, bandIdx, db) },
+            onApplyPreset = { preset -> onApplyPreset(selectedDeckTab, preset) },
+            modifier = Modifier.weight(1f).fillMaxHeight(),
           )
         }
       }
-
-      // Side-by-side Deck A | dB Scale | Deck B
-      Row(
-        modifier = Modifier.fillMaxWidth().height(194.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    } else {
+      Column(
+        modifier =
+          Modifier.fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xF50B0E14))
+            .border(1.dp, HairlineBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("graphic_eq_overlay"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        DeckEqBank(
-          deck = deckA,
-          accent = DeckACyan,
-          onToggleEnabled = { onSetEnabled(0, !deckA.eq10Enabled) },
-          onSetBand = { bandIdx, db -> onSetBand(0, bandIdx, db) },
-          onApplyPreset = { preset -> onApplyPreset(0, preset) },
-          modifier = Modifier.weight(1f).fillMaxHeight(),
-        )
-
-        // Shared center dB scale ruler
-        Column(
-          modifier = Modifier.width(30.dp).fillMaxHeight().padding(top = 34.dp, bottom = 18.dp),
-          verticalArrangement = Arrangement.SpaceBetween,
-          horizontalAlignment = Alignment.CenterHorizontally,
+        // Header bar
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Text("+12", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp), color = TextMuted)
-          Text("0dB", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp), color = TextPrimary)
-          Text("-12", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp), color = TextMuted)
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "DUAL 10-BAND GRAPHIC EQ",
+              style = MaterialTheme.typography.titleSmall.copy(fontSize = 11.sp, letterSpacing = 1.sp),
+              color = TextPrimary,
+            )
+            Text(
+              text = "31Hz – 16KHz  •  DOUBLE-TAP SLIDER TO ZERO",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp),
+              color = TextMuted,
+            )
+          }
+          IconButton(onClick = onDismiss, modifier = Modifier.testTag("eq_overlay_close")) {
+            Icon(
+              Icons.Filled.Close,
+              contentDescription = "Close 10-band EQ",
+              tint = TextSecondary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
         }
 
-        DeckEqBank(
-          deck = deckB,
-          accent = DeckBAmber,
-          onToggleEnabled = { onSetEnabled(1, !deckB.eq10Enabled) },
-          onSetBand = { bandIdx, db -> onSetBand(1, bandIdx, db) },
-          onApplyPreset = { preset -> onApplyPreset(1, preset) },
-          modifier = Modifier.weight(1f).fillMaxHeight(),
-        )
+        // Side-by-side Deck A | dB Scale | Deck B
+        Row(
+          modifier = Modifier.fillMaxWidth().height(194.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          DeckEqBank(
+            deck = deckA,
+            accent = DeckACyan,
+            onToggleEnabled = { onSetEnabled(0, !deckA.eq10Enabled) },
+            onSetBand = { bandIdx, db -> onSetBand(0, bandIdx, db) },
+            onApplyPreset = { preset -> onApplyPreset(0, preset) },
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+          )
+
+          // Shared center dB scale ruler
+          Column(
+            modifier = Modifier.width(30.dp).fillMaxHeight().padding(top = 34.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
+            Text("+12", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp), color = TextMuted)
+            Text("0dB", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp), color = TextPrimary)
+            Text("-12", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp), color = TextMuted)
+          }
+
+          DeckEqBank(
+            deck = deckB,
+            accent = DeckBAmber,
+            onToggleEnabled = { onSetEnabled(1, !deckB.eq10Enabled) },
+            onSetBand = { bandIdx, db -> onSetBand(1, bandIdx, db) },
+            onApplyPreset = { preset -> onApplyPreset(1, preset) },
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+          )
+        }
       }
     }
   }

@@ -94,42 +94,51 @@ class LibraryBatchAnalyzer(
         currentTrackTitle = track.title,
       )
 
+      var completedTrack = true
       val uri = runCatching { Uri.parse(track.uri) }.getOrNull()
       if (uri != null) {
         val snippet = decodeAnalysisSnippet(context, uri, scratchOutBuf)
-        if (snippet != null && !cancelRequested && !isPlaybackActive()) {
-          val res = engine.analyzeTrack(snippet.pcmStereo, snippet.frameCount, snippet.sampleRate)
-          repository.saveAnalysis(
-            uri = track.uri,
-            bpm = res.bpm,
-            musicalKey = res.camelotKey,
-            beatOffsetMs = res.beatOffsetMs,
-            energy = res.energy,
-            introEndMs = res.introEndMs,
-            outroStartMs = res.outroStartMs,
-          )
-        } else if (snippet == null && !cancelRequested) {
-          // Mark timestamped as analyzed with nulls so unreadable files aren't retried endlessly.
-          repository.saveAnalysis(
-            uri = track.uri,
-            bpm = null,
-            musicalKey = null,
-            beatOffsetMs = 0L,
-            energy = null,
-            introEndMs = null,
-            outroStartMs = null,
-          )
+        when {
+          cancelRequested || isPlaybackActive() -> {
+            completedTrack = false
+          }
+          snippet != null -> {
+            val res = engine.analyzeTrack(snippet.pcmStereo, snippet.frameCount, snippet.sampleRate)
+            repository.saveAnalysis(
+              uri = track.uri,
+              bpm = res.bpm,
+              musicalKey = res.camelotKey,
+              beatOffsetMs = res.beatOffsetMs,
+              energy = res.energy,
+              introEndMs = res.introEndMs,
+              outroStartMs = res.outroStartMs,
+            )
+          }
+          else -> {
+            // Mark timestamped as analyzed with nulls so unreadable files aren't retried endlessly.
+            repository.saveAnalysis(
+              uri = track.uri,
+              bpm = null,
+              musicalKey = null,
+              beatOffsetMs = 0L,
+              energy = null,
+              introEndMs = null,
+              outroStartMs = null,
+            )
+          }
         }
       }
 
-      analyzedSoFar++
-      _progress.value = BatchAnalysisProgress(
-        isRunning = true,
-        isPausedForPlayback = false,
-        analyzedCount = analyzedSoFar,
-        totalCount = total,
-        currentTrackTitle = track.title,
-      )
+      if (completedTrack) {
+        analyzedSoFar++
+        _progress.value = BatchAnalysisProgress(
+          isRunning = true,
+          isPausedForPlayback = false,
+          analyzedCount = analyzedSoFar,
+          totalCount = total,
+          currentTrackTitle = track.title,
+        )
+      }
       // Tiny yield to keep UI & storage responsive when indexing large libraries.
       delay(40L)
     }

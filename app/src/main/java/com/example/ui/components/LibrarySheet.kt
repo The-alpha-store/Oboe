@@ -41,6 +41,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
@@ -51,6 +53,8 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -97,6 +101,8 @@ import com.example.data.SessionHistoryEntity
 import com.example.data.TrackEntity
 import com.example.ui.BpmFilter
 import com.example.ui.LibraryUiState
+import com.example.ui.PlaylistSummary
+import com.example.ui.QueueEntry
 import com.example.ui.theme.ConsoleBackground
 import com.example.ui.theme.ControlWell
 import com.example.ui.theme.DeckACyan
@@ -117,6 +123,9 @@ import java.util.Locale
 
 private enum class LibraryTab {
   TRACKS,
+  FAVORITES,
+  PLAYLISTS,
+  QUEUE,
   TOP_10,
   HISTORY,
 }
@@ -139,6 +148,10 @@ fun LibraryOverlayDrawer(
   visible: Boolean,
   state: LibraryUiState,
   history: List<SessionHistoryEntity> = emptyList(),
+  playlists: List<PlaylistSummary> = emptyList(),
+  selectedPlaylistId: Long? = null,
+  selectedPlaylistTracks: List<TrackEntity> = emptyList(),
+  queueEntries: List<QueueEntry> = emptyList(),
   onSearchQueryChange: (String) -> Unit,
   onBpmFilterChange: (BpmFilter) -> Unit,
   onKeyFilterChange: (String?) -> Unit,
@@ -151,6 +164,18 @@ fun LibraryOverlayDrawer(
   onToggleAnalyzeLibrary: () -> Unit = {},
   onAutoMix: () -> Unit = {},
   onEditTrackMetadata: (TrackEntity) -> Unit = {},
+  onToggleFavorite: (TrackEntity) -> Unit = {},
+  onSelectPlaylist: (Long?) -> Unit = {},
+  onCreatePlaylist: (String, String?) -> Unit = { _, _ -> },
+  onRenamePlaylist: (Long, String) -> Unit = { _, _ -> },
+  onDeletePlaylist: (Long) -> Unit = {},
+  onAddTrackToPlaylist: (Long, TrackEntity) -> Unit = { _, _ -> },
+  onRemoveTrackFromPlaylist: (Long, String) -> Unit = { _, _ -> },
+  onEnqueueTrack: (TrackEntity) -> Unit = {},
+  onEnqueueTrackNext: (TrackEntity) -> Unit = {},
+  onMoveQueueItem: (Long, Boolean) -> Unit = { _, _ -> },
+  onRemoveQueueItem: (Long) -> Unit = {},
+  onClearQueue: () -> Unit = {},
   onScanRequest: () -> Unit,
   onLoadToA: (TrackEntity) -> Unit,
   onLoadToB: (TrackEntity) -> Unit,
@@ -166,6 +191,7 @@ fun LibraryOverlayDrawer(
   var splitViewMode by remember { mutableStateOf(false) }
   var showSecondaryMenu by remember { mutableStateOf(false) }
   var expandedDuplicateUri by remember { mutableStateOf<String?>(null) }
+  var addToPlaylistTrack by remember { mutableStateOf<TrackEntity?>(null) }
 
   val context = LocalContext.current
   val permission = remember { requiredAudioPermission() }
@@ -213,12 +239,13 @@ fun LibraryOverlayDrawer(
         ) + fadeOut(tween(110)),
       modifier = Modifier.align(Alignment.CenterEnd),
     ) {
+      val wideDrawer = (splitViewMode && activeTab == LibraryTab.TRACKS) || activeTab == LibraryTab.PLAYLISTS
       Column(
         modifier =
           Modifier.fillMaxHeight()
-            .fillMaxWidth(if (splitViewMode && activeTab == LibraryTab.TRACKS) 0.94f else 0.64f)
-            .widthIn(min = 340.dp, max = if (splitViewMode && activeTab == LibraryTab.TRACKS) 980.dp else 560.dp)
-            .padding(top = 4.dp, bottom = 4.dp, end = 4.dp, start = if (splitViewMode && activeTab == LibraryTab.TRACKS) 4.dp else 0.dp)
+            .fillMaxWidth(if (wideDrawer) 0.94f else 0.78f)
+            .widthIn(min = 420.dp, max = if (wideDrawer) 980.dp else 680.dp)
+            .padding(top = 4.dp, bottom = 4.dp, end = 4.dp, start = if (wideDrawer) 4.dp else 0.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(DeckSurface.copy(alpha = 0.94f))
             .border(1.dp, DeckACyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
@@ -230,7 +257,7 @@ fun LibraryOverlayDrawer(
             .padding(top = 6.dp)
             .testTag("library_drawer"),
       ) {
-        // Ultra-compact Row 1: Count + 3 tabs + Analyze + Split + Scan + Close
+        // Ultra-compact Row 1: Count + scrollable tabs + Analyze + Split + Scan + Close
         Row(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
           verticalAlignment = Alignment.CenterVertically,
@@ -249,34 +276,65 @@ fun LibraryOverlayDrawer(
             maxLines = 1,
           )
 
-          LibraryTabPill(
-            label = "TRACKS",
-            selected = activeTab == LibraryTab.TRACKS,
-            accent = DeckACyan,
-            container = DeckACyanContainer,
-            testTag = "library_tab_tracks",
-            onClick = { activeTab = LibraryTab.TRACKS },
-          )
-          LibraryTabPill(
-            label = "TOP 10",
-            selected = activeTab == LibraryTab.TOP_10,
-            accent = MeterGreen,
-            container = MeterGreen.copy(alpha = 0.22f),
-            icon = Icons.Filled.AutoAwesome,
-            testTag = "library_tab_top10",
-            onClick = { activeTab = LibraryTab.TOP_10 },
-          )
-          LibraryTabPill(
-            label = "${history.size}",
-            selected = activeTab == LibraryTab.HISTORY,
-            accent = DeckBAmber,
-            container = DeckBAmberContainer,
-            icon = Icons.Filled.History,
-            testTag = "library_tab_history",
-            onClick = { activeTab = LibraryTab.HISTORY },
-          )
-
-          Spacer(modifier = Modifier.weight(1f))
+          Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            LibraryTabPill(
+              label = "TRACKS",
+              selected = activeTab == LibraryTab.TRACKS,
+              accent = DeckACyan,
+              container = DeckACyanContainer,
+              testTag = "library_tab_tracks",
+              onClick = { activeTab = LibraryTab.TRACKS },
+            )
+            LibraryTabPill(
+              label = "FAV ${state.favoritesCount}",
+              selected = activeTab == LibraryTab.FAVORITES,
+              accent = MeterYellow,
+              container = MeterYellow.copy(alpha = 0.22f),
+              icon = Icons.Filled.Star,
+              testTag = "library_tab_favorites",
+              onClick = { activeTab = LibraryTab.FAVORITES },
+            )
+            LibraryTabPill(
+              label = "LISTS ${playlists.size}",
+              selected = activeTab == LibraryTab.PLAYLISTS,
+              accent = DeckACyan,
+              container = DeckACyanContainer,
+              icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+              testTag = "library_tab_playlists",
+              onClick = { activeTab = LibraryTab.PLAYLISTS },
+            )
+            LibraryTabPill(
+              label = "Q ${queueEntries.size}",
+              selected = activeTab == LibraryTab.QUEUE,
+              accent = MeterGreen,
+              container = MeterGreen.copy(alpha = 0.22f),
+              icon = Icons.AutoMirrored.Filled.QueueMusic,
+              testTag = "library_tab_queue",
+              onClick = { activeTab = LibraryTab.QUEUE },
+            )
+            LibraryTabPill(
+              label = "TOP 10",
+              selected = activeTab == LibraryTab.TOP_10,
+              accent = MeterGreen,
+              container = MeterGreen.copy(alpha = 0.22f),
+              icon = Icons.Filled.AutoAwesome,
+              testTag = "library_tab_top10",
+              onClick = { activeTab = LibraryTab.TOP_10 },
+            )
+            LibraryTabPill(
+              label = "${history.size}",
+              selected = activeTab == LibraryTab.HISTORY,
+              accent = DeckBAmber,
+              container = DeckBAmberContainer,
+              icon = Icons.Filled.History,
+              testTag = "library_tab_history",
+              onClick = { activeTab = LibraryTab.HISTORY },
+            )
+          }
 
           if (activeTab == LibraryTab.HISTORY && history.isNotEmpty()) {
             IconButton(
@@ -467,6 +525,80 @@ fun LibraryOverlayDrawer(
             }
           }
 
+          LibraryTab.FAVORITES -> {
+            Spacer(modifier = Modifier.height(3.dp))
+            HorizontalDivider(color = HairlineSubtle, thickness = 1.dp)
+            if (state.favoriteGroups.isEmpty()) {
+              Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(
+                  text = "No favourites yet. Tap the star on any track to save it here.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary,
+                )
+              }
+            } else {
+              LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+              ) {
+                items(items = state.favoriteGroups, key = { "fav_${it.primary.uri}" }) { group ->
+                  val track = group.primary
+                  val keyMatch = CamelotMatcher.matchKeys(state.referenceKey, track.musicalKey)
+                  val isFullMatch =
+                    keyMatch.isCompatible && CamelotMatcher.isBpmCompatible(state.referenceBpm, track.bpm)
+                  val isExpanded = expandedDuplicateUri == track.uri
+                  LibraryTrackRow(
+                    group = group,
+                    keyMatch = keyMatch,
+                    isHarmonicMatch = isFullMatch,
+                    duplicatesExpanded = isExpanded,
+                    onToggleDuplicates = {
+                      expandedDuplicateUri = if (isExpanded) null else track.uri
+                    },
+                    onToggleFavorite = onToggleFavorite,
+                    onEnqueue = onEnqueueTrack,
+                    onAddToPlaylist = { addToPlaylistTrack = it },
+                    onEditMetadata = onEditTrackMetadata,
+                    onLoadToA = onLoadToA,
+                    onLoadToB = onLoadToB,
+                  )
+                }
+              }
+            }
+          }
+
+          LibraryTab.PLAYLISTS -> {
+            Spacer(modifier = Modifier.height(2.dp))
+            PlaylistsLibraryTab(
+              playlists = playlists,
+              selectedPlaylistId = selectedPlaylistId,
+              selectedTracks = selectedPlaylistTracks,
+              onSelectPlaylist = onSelectPlaylist,
+              onCreatePlaylist = { name -> onCreatePlaylist(name, null) },
+              onRenamePlaylist = onRenamePlaylist,
+              onDeletePlaylist = onDeletePlaylist,
+              onRemoveTrack = onRemoveTrackFromPlaylist,
+              onEnqueueTrack = onEnqueueTrack,
+              onLoadToA = onLoadToA,
+              onLoadToB = onLoadToB,
+              modifier = Modifier.weight(1f),
+            )
+          }
+
+          LibraryTab.QUEUE -> {
+            Spacer(modifier = Modifier.height(2.dp))
+            QueueLibraryTab(
+              entries = queueEntries,
+              onMoveItem = onMoveQueueItem,
+              onRemoveItem = onRemoveQueueItem,
+              onClearQueue = onClearQueue,
+              onLoadToA = onLoadToA,
+              onLoadToB = onLoadToB,
+              modifier = Modifier.weight(1f),
+            )
+          }
+
           LibraryTab.TOP_10 -> {
             Spacer(modifier = Modifier.height(2.dp))
             LibraryTopSuggestionsTab(
@@ -474,6 +606,7 @@ fun LibraryOverlayDrawer(
               onEnergyGoalChange = onEnergyGoalChange,
               onAutoMix = onAutoMix,
               onSkipSuggestion = onSkipSuggestion,
+              onEnqueue = onEnqueueTrack,
               onLoadToA = onLoadToA,
               onLoadToB = onLoadToB,
               modifier = Modifier.weight(1f),
@@ -728,6 +861,9 @@ fun LibraryOverlayDrawer(
                       onToggleDuplicates = {
                         expandedDuplicateUri = if (isExpanded) null else track.uri
                       },
+                      onToggleFavorite = onToggleFavorite,
+                      onEnqueue = onEnqueueTrack,
+                      onAddToPlaylist = { addToPlaylistTrack = it },
                       onEditMetadata = onEditTrackMetadata,
                       onLoadToA = onLoadToA,
                       onLoadToB = onLoadToB,
@@ -740,6 +876,17 @@ fun LibraryOverlayDrawer(
         }
       }
     }
+  }
+
+  addToPlaylistTrack?.let { track ->
+    AddToPlaylistDialog(
+      track = track,
+      playlists = playlists,
+      onAddToPlaylist = { playlistId -> onAddTrackToPlaylist(playlistId, track) },
+      onCreateAndAdd = { name -> onCreatePlaylist(name, track.uri) },
+      onEnqueueNext = { onEnqueueTrackNext(track) },
+      onDismiss = { addToPlaylistTrack = null },
+    )
   }
 }
 
@@ -847,6 +994,9 @@ private fun LibraryTrackRow(
   isHarmonicMatch: Boolean,
   duplicatesExpanded: Boolean,
   onToggleDuplicates: () -> Unit,
+  onToggleFavorite: (TrackEntity) -> Unit,
+  onEnqueue: (TrackEntity) -> Unit,
+  onAddToPlaylist: (TrackEntity) -> Unit,
   onEditMetadata: (TrackEntity) -> Unit,
   onLoadToA: (TrackEntity) -> Unit,
   onLoadToB: (TrackEntity) -> Unit,
@@ -954,10 +1104,43 @@ private fun LibraryTrackRow(
 
         Spacer(modifier = Modifier.width(4.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically) {
+          IconButton(
+            onClick = { onToggleFavorite(track) },
+            modifier = Modifier.size(40.dp).testTag("library_favorite_toggle"),
+          ) {
+            Icon(
+              imageVector = if (track.isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+              contentDescription = if (track.isFavorite) "Remove from favourites" else "Add to favourites",
+              tint = if (track.isFavorite) MeterYellow else TextMuted,
+              modifier = Modifier.size(16.dp),
+            )
+          }
+          IconButton(
+            onClick = { onEnqueue(track) },
+            modifier = Modifier.size(40.dp).testTag("library_enqueue_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+              contentDescription = "Add to next-up queue",
+              tint = MeterGreen,
+              modifier = Modifier.size(16.dp),
+            )
+          }
+          IconButton(
+            onClick = { onAddToPlaylist(track) },
+            modifier = Modifier.size(40.dp).testTag("library_add_playlist_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+              contentDescription = "Add to playlist or play next",
+              tint = DeckACyan,
+              modifier = Modifier.size(16.dp),
+            )
+          }
           IconButton(
             onClick = { onEditMetadata(track) },
-            modifier = Modifier.minimumInteractiveComponentSize().size(36.dp).testTag("library_edit_meta"),
+            modifier = Modifier.size(40.dp).testTag("library_edit_meta"),
           ) {
             Icon(Icons.Filled.Edit, contentDescription = "Edit BPM and key", tint = TextSecondary, modifier = Modifier.size(15.dp))
           }

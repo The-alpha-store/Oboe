@@ -97,12 +97,14 @@ object GlShaders {
 
     out vec3 vWorldPos;
     out vec3 vNormal;
+    out vec2 vUv;
     out vec2 vLocalUv;
 
     void main() {
       vec4 wp = uModel * vec4(aPos, 1.0);
       vWorldPos = wp.xyz;
       vNormal = normalize(mat3(uModel) * aNormal);
+      vUv = aUv;
       vLocalUv = aUv * 2.0 - 1.0; // -1..+1
       gl_Position = uMvp * vec4(aPos, 1.0);
     }
@@ -112,6 +114,7 @@ object GlShaders {
     precision highp float;
     in vec3 vWorldPos;
     in vec3 vNormal;
+    in vec2 vUv;
     in vec2 vLocalUv;
 
     uniform vec3 uAccentColor;
@@ -119,6 +122,8 @@ object GlShaders {
     uniform float uBassEnergy;
     uniform float uIsPlaying;
     uniform float uEcoMode;
+    uniform float uHasArt;
+    uniform sampler2D uArtTex;
 
     out vec4 fragColor;
 
@@ -129,45 +134,56 @@ object GlShaders {
       // Base deep matte vinyl
       vec3 col = vec3(0.032, 0.036, 0.046);
 
-      // Outer metallic strobe rim dots (r in 0.89..0.99)
-      if (r > 0.885) {
-        float bevel = smoothstep(0.885, 0.905, r);
-        vec3 rimMetal = mix(vec3(0.10, 0.12, 0.16), vec3(0.28, 0.32, 0.39), bevel);
-        float dotRing = smoothstep(0.915, 0.925, r) * (1.0 - smoothstep(0.965, 0.975, r));
+      // Outer metallic strobe rim dots (r in 0.87..1.00)
+      if (r > 0.875) {
+        float bevel = smoothstep(0.875, 0.90, r);
+        vec3 rimMetal = mix(vec3(0.11, 0.13, 0.17), vec3(0.32, 0.36, 0.44), bevel);
+        float dotRing = smoothstep(0.912, 0.922, r) * (1.0 - smoothstep(0.964, 0.974, r));
         float strobe = sin(angle * 64.0) * 0.5 + 0.5;
         float dotMask = smoothstep(0.58, 0.82, strobe) * dotRing;
-        vec3 strobeCol = mix(vec3(0.82, 0.88, 0.96), uAccentColor, 0.35 + uBassEnergy * 0.35);
-        col = mix(rimMetal, strobeCol, dotMask * 0.88);
-      } else if (r > 0.42) {
+        vec3 strobeCol = mix(vec3(0.84, 0.90, 0.98), uAccentColor, 0.35 + uBassEnergy * 0.35);
+        col = mix(rimMetal, strobeCol, dotMask * 0.90);
+      } else if (r > 0.34) {
+        // Blend album art under translucent vinyl grooves when available
+        if (uHasArt > 0.5) {
+          vec3 art = texture(uArtTex, vUv).rgb;
+          col = mix(art * 0.82, vec3(0.04, 0.045, 0.058), 0.18);
+        }
+
         // Concentric procedural vinyl micro-grooves
         float gFine = sin(r * 310.0) * 0.5 + 0.5;
         float gBand = sin(r * 46.0) * 0.5 + 0.5;
-        col += vec3(0.018) * gFine + vec3(0.012) * smoothstep(0.4, 0.95, gBand);
+        float grooveStrength = uHasArt > 0.5 ? 0.035 : 0.020;
+        col += vec3(grooveStrength) * gFine + vec3(0.014) * smoothstep(0.4, 0.95, gBand);
 
         // Dual anisotropic X-sheen highlight
         float sheen1 = pow(abs(sin(angle * 2.0 + 0.45)), 12.0);
         float sheen2 = pow(abs(cos(angle * 2.0 + 0.45)), 24.0) * 0.35;
-        float sheenMask = smoothstep(0.43, 0.55, r) * (1.0 - smoothstep(0.84, 0.885, r));
+        float sheenMask = smoothstep(0.36, 0.50, r) * (1.0 - smoothstep(0.83, 0.875, r));
         vec3 sheenCol = mix(vec3(0.75, 0.82, 0.95), uAccentColor, 0.25);
-        col += sheenCol * (sheen1 * 0.24 + sheen2 * 0.14) * sheenMask;
+        col += sheenCol * (sheen1 * 0.22 + sheen2 * 0.12) * sheenMask;
 
         // Spinning tactile index marker tick at angle ~0
-        float tickMask = smoothstep(0.985, 0.996, cos(angle)) *
-                         smoothstep(0.76, 0.78, r) *
-                         (1.0 - smoothstep(0.86, 0.88, r));
-        col = mix(col, uAccentColor * (1.1 + uBassEnergy * 0.4), tickMask);
+        float tickMask = smoothstep(0.984, 0.996, cos(angle)) *
+                         smoothstep(0.70, 0.72, r) *
+                         (1.0 - smoothstep(0.85, 0.87, r));
+        col = mix(col, uAccentColor * (1.15 + uBassEnergy * 0.35), tickMask);
+
+        // Subtle outer art bezel separator ring
+        float outerRing = exp(-pow((r - 0.872) / 0.012, 2.0)) * 0.55;
+        col += uAccentColor * outerRing;
       }
 
       // Soft ambient specular
       vec3 N = normalize(vNormal);
       vec3 V = normalize(uCamPos - vWorldPos);
       vec3 L = normalize(vec3(0.35, 1.0, 0.45));
-      float spec = pow(max(dot(N, normalize(L + V)), 0.0), 48.0) * 0.25;
+      float spec = pow(max(dot(N, normalize(L + V)), 0.0), 48.0) * 0.24;
       col += vec3(spec);
 
-      // Subtle inner glow ring around label border
+      // Subtle inner glow ring around center label badge
       if (uEcoMode < 0.5) {
-        float rimGlow = exp(-pow((r - 0.425) / 0.018, 2.0)) * (0.45 + uBassEnergy * 0.45 + uIsPlaying * 0.15);
+        float rimGlow = exp(-pow((r - 0.35) / 0.016, 2.0)) * (0.48 + uBassEnergy * 0.42 + uIsPlaying * 0.15);
         col += uAccentColor * rimGlow;
       }
 
@@ -276,8 +292,8 @@ object GlShaders {
 
     void main() {
       vec2 p = vWorldPos.xz;
-      float distA = length(p - vec2(-1.42, 0.0));
-      float distB = length(p - vec2(1.42, 0.0));
+      float distA = length(p - vec2(-1.78, -0.06));
+      float distB = length(p - vec2(1.78, -0.06));
       float distC = length(p);
 
       // Deep obsidian studio floor

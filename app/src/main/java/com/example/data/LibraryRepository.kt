@@ -248,4 +248,86 @@ class LibraryRepository(private val dao: DjDao) {
   suspend fun clearSessionHistory() {
     withContext(Dispatchers.IO) { dao.clearSessionHistory() }
   }
+
+  // ---- Stage 5: Favourites, Playlists & Next-Up Queue ----
+
+  suspend fun setTrackFavorite(uri: String, isFavorite: Boolean) {
+    withContext(Dispatchers.IO) { dao.setTrackFavorite(uri, isFavorite) }
+  }
+
+  val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
+  val playlistTrackCounts: Flow<List<PlaylistTrackCount>> = dao.observePlaylistTrackCounts()
+
+  fun observeTracksForPlaylist(playlistId: Long): Flow<List<TrackEntity>> =
+    dao.observeTracksForPlaylist(playlistId)
+
+  suspend fun createPlaylist(name: String): Long? {
+    val clean = name.trim()
+    if (clean.isEmpty()) return null
+    return withContext(Dispatchers.IO) { dao.insertPlaylist(PlaylistEntity(name = clean)) }
+  }
+
+  suspend fun renamePlaylist(playlistId: Long, newName: String) {
+    val clean = newName.trim()
+    if (clean.isEmpty()) return
+    withContext(Dispatchers.IO) { dao.renamePlaylist(playlistId, clean) }
+  }
+
+  suspend fun deletePlaylist(playlistId: Long) {
+    withContext(Dispatchers.IO) { dao.deletePlaylist(playlistId) }
+  }
+
+  suspend fun addTrackToPlaylist(playlistId: Long, trackUri: String): Boolean =
+    withContext(Dispatchers.IO) {
+      val pos = dao.nextPlaylistPosition(playlistId)
+      dao.insertPlaylistTrack(PlaylistTrackEntity(playlistId = playlistId, trackUri = trackUri, position = pos)) != -1L
+    }
+
+  suspend fun removeTrackFromPlaylist(playlistId: Long, trackUri: String) {
+    withContext(Dispatchers.IO) { dao.removeTrackFromPlaylist(playlistId, trackUri) }
+  }
+
+  val queueItems: Flow<List<QueueItemEntity>> = dao.observeQueueItems()
+
+  suspend fun enqueueTrack(trackUri: String) {
+    withContext(Dispatchers.IO) {
+      val current = dao.getQueueItemsOnce()
+      val nextPos = (current.maxOfOrNull { it.position } ?: -1) + 1
+      dao.insertQueueItem(QueueItemEntity(trackUri = trackUri, position = nextPos))
+    }
+  }
+
+  suspend fun enqueueTrackNext(trackUri: String) {
+    withContext(Dispatchers.IO) {
+      val current = dao.getQueueItemsOnce()
+      val minPos = current.minOfOrNull { it.position } ?: 0
+      dao.insertQueueItem(QueueItemEntity(trackUri = trackUri, position = minPos - 1))
+    }
+  }
+
+  suspend fun removeQueueItem(id: Long) {
+    withContext(Dispatchers.IO) { dao.deleteQueueItem(id) }
+  }
+
+  suspend fun moveQueueItem(id: Long, moveUp: Boolean) {
+    withContext(Dispatchers.IO) {
+      val items = dao.getQueueItemsOnce().toMutableList()
+      val idx = items.indexOfFirst { it.id == id }
+      if (idx == -1) return@withContext
+      val swapIdx = if (moveUp) idx - 1 else idx + 1
+      if (swapIdx !in items.indices) return@withContext
+      val tmp = items[idx]
+      items[idx] = items[swapIdx]
+      items[swapIdx] = tmp
+      items.forEachIndexed { i, item ->
+        if (item.position != i) {
+          dao.updateQueueItemPosition(item.id, i)
+        }
+      }
+    }
+  }
+
+  suspend fun clearQueue() {
+    withContext(Dispatchers.IO) { dao.clearQueue() }
+  }
 }

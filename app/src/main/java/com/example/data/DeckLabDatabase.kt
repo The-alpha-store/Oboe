@@ -10,6 +10,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
   entities = [
     TrackEntity::class,
+    PlaylistEntity::class,
+    PlaylistTrackEntity::class,
+    QueueItemEntity::class,
     TransitionFeedbackEntity::class,
     HotCueEntity::class,
     LoopEntity::class,
@@ -17,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     StemCacheEntity::class,
     SessionHistoryEntity::class,
   ],
-  version = 4,
+  version = 5,
   exportSchema = false,
 )
 abstract class DeckLabDatabase : RoomDatabase() {
@@ -108,6 +111,50 @@ abstract class DeckLabDatabase : RoomDatabase() {
         }
       }
 
+    private val MIGRATION_4_5 =
+      object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL("ALTER TABLE `tracks` ADD COLUMN `isFavorite` INTEGER NOT NULL DEFAULT 0")
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `playlists` (
+              `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+              `name` TEXT NOT NULL,
+              `createdAtMs` INTEGER NOT NULL
+            )
+            """.trimIndent()
+          )
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `playlist_tracks` (
+              `playlistId` INTEGER NOT NULL,
+              `trackUri` TEXT NOT NULL,
+              `position` INTEGER NOT NULL DEFAULT 0,
+              `addedAtMs` INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY(`playlistId`, `trackUri`),
+              FOREIGN KEY(`playlistId`) REFERENCES `playlists`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+              FOREIGN KEY(`trackUri`) REFERENCES `tracks`(`uri`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent()
+          )
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_tracks_playlistId` ON `playlist_tracks` (`playlistId`)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_tracks_trackUri` ON `playlist_tracks` (`trackUri`)")
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `queue_items` (
+              `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+              `trackUri` TEXT NOT NULL,
+              `position` INTEGER NOT NULL DEFAULT 0,
+              `addedAtMs` INTEGER NOT NULL DEFAULT 0,
+              FOREIGN KEY(`trackUri`) REFERENCES `tracks`(`uri`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent()
+          )
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_queue_items_trackUri` ON `queue_items` (`trackUri`)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_queue_items_position` ON `queue_items` (`position`)")
+        }
+      }
+
     fun getInstance(context: Context): DeckLabDatabase {
       return INSTANCE
         ?: synchronized(this) {
@@ -117,7 +164,7 @@ abstract class DeckLabDatabase : RoomDatabase() {
                 DeckLabDatabase::class.java,
                 "decklab_library.db",
               )
-              .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+              .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
               .build()
               .also { INSTANCE = it }
         }

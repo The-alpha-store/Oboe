@@ -52,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -68,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.NativeAudioEngine
 import com.example.data.TrackEntity
 import com.example.gl.CameraPreset
+import com.example.gl.Controller3DCallbacks
 import com.example.gl.Turntable3DStageView
 import com.example.ui.components.CenterMixerPanel
 import com.example.ui.components.DeckPanel
@@ -101,6 +103,10 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val libraryState by viewModel.libraryUiState.collectAsStateWithLifecycle()
   val sessionHistory by viewModel.sessionHistory.collectAsStateWithLifecycle()
+  val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+  val selectedPlaylistId by viewModel.selectedPlaylistId.collectAsStateWithLifecycle()
+  val selectedPlaylistTracks by viewModel.selectedPlaylistTracks.collectAsStateWithLifecycle()
+  val queueEntries by viewModel.queueEntries.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val haptics = LocalHapticFeedback.current
 
@@ -207,26 +213,87 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       ) { is3D ->
       if (is3D) {
         val stage3DState = remember(uiState) { buildStage3DState(uiState) }
+        val latestUiState = rememberUpdatedState(uiState)
+        val controller3DCallbacks =
+          remember(viewModel, haptics) {
+            Controller3DCallbacks(
+              onScratchStartTimed = { deckIdx, ts -> viewModel.onScratchStart(deckIdx, ts) },
+              onScratchVelocity = { deckIdx, rate, ts -> viewModel.onScratchVelocity(deckIdx, rate, ts) },
+              onScratchEndTimed = { deckIdx, ts -> viewModel.onScratchEnd(deckIdx, ts) },
+              onOuterRingNudge = { deckIdx, delta -> viewModel.onOuterRingNudge(deckIdx, delta) },
+              onCrossfaderChange = { next ->
+                val prev = latestUiState.value.crossfader
+                viewModel.setCrossfader(next)
+                hapticCenterSnap(prev, next, center = 0f)
+              },
+              onChannelVolumeChange = { deckIdx, vol -> viewModel.setVolume(deckIdx, vol) },
+              onPitchChange = { deckIdx, rate ->
+                val cur = latestUiState.value
+                val prev = if (deckIdx == NativeAudioEngine.DECK_A) cur.deckA.pitchRate else cur.deckB.pitchRate
+                viewModel.setPitch(deckIdx, rate)
+                hapticCenterSnap(prev, rate, center = 1f)
+              },
+              onGainChange = { deckIdx, gain ->
+                val cur = latestUiState.value
+                val prev = if (deckIdx == NativeAudioEngine.DECK_A) cur.deckA.gain else cur.deckB.gain
+                viewModel.setGain(deckIdx, gain)
+                hapticCenterSnap(prev, gain, center = 1f)
+              },
+              onEqHighChange = { deckIdx, db ->
+                val cur = latestUiState.value
+                val prev = if (deckIdx == NativeAudioEngine.DECK_A) cur.deckA.eqHighDb else cur.deckB.eqHighDb
+                viewModel.setEqHigh(deckIdx, db)
+                hapticCenterSnap(prev, db)
+              },
+              onEqMidChange = { deckIdx, db ->
+                val cur = latestUiState.value
+                val prev = if (deckIdx == NativeAudioEngine.DECK_A) cur.deckA.eqMidDb else cur.deckB.eqMidDb
+                viewModel.setEqMid(deckIdx, db)
+                hapticCenterSnap(prev, db)
+              },
+              onEqLowChange = { deckIdx, db ->
+                val cur = latestUiState.value
+                val prev = if (deckIdx == NativeAudioEngine.DECK_A) cur.deckA.eqLowDb else cur.deckB.eqLowDb
+                viewModel.setEqLow(deckIdx, db)
+                hapticCenterSnap(prev, db)
+              },
+              onFilterChange = { deckIdx, amt ->
+                val cur = latestUiState.value
+                val prev = if (deckIdx == NativeAudioEngine.DECK_A) cur.deckA.filterKnob else cur.deckB.filterKnob
+                viewModel.setFilter(deckIdx, amt)
+                hapticCenterSnap(prev, amt)
+              },
+              onMasterVolumeChange = { vol -> viewModel.setMasterVolume(vol) },
+              onPlayPause = { deckIdx -> viewModel.togglePlayPause(deckIdx) },
+              onCue = { deckIdx -> viewModel.cue(deckIdx) },
+              onSync = { deckIdx ->
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                viewModel.onSyncDeck(deckIdx)
+              },
+              onHotCueTap = { deckIdx, slot ->
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                viewModel.onHotCueTap(deckIdx, slot)
+              },
+            )
+          }
         Box(
           modifier = Modifier.fillMaxSize(),
         ) {
           Turntable3DStageView(
             state = stage3DState,
-            onScratchStart = viewModel::onScratchStart,
-            onScratchRotateDegrees = viewModel::onScratchRotateDegrees,
-            onScratchEnd = viewModel::onScratchEnd,
+            callbacks = controller3DCallbacks,
             modifier = Modifier.fillMaxSize().testTag("turntable_3d_stage"),
           )
 
-          // Elevated glassmorphic Camera Preset Pills
+          // Elevated glassmorphic Camera Preset Pills (TOP / DJ / HERO / LOCK)
           Row(
             modifier =
               Modifier.align(Alignment.TopCenter)
-                .padding(top = 8.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(ConsoleBackground.copy(alpha = 0.68f))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(top = 6.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(ConsoleBackground.copy(alpha = 0.72f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                .padding(horizontal = 5.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
@@ -237,22 +304,22 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
                   haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                   viewModel.setCameraPreset(preset)
                 },
-                shape = RoundedCornerShape(14.dp),
-                color = if (selected) DeckACyanContainer.copy(alpha = 0.85f) else Color.Transparent,
+                shape = RoundedCornerShape(16.dp),
+                color = if (selected) DeckACyanContainer.copy(alpha = 0.88f) else Color.Transparent,
                 border =
                   BorderStroke(
                     0.8.dp,
-                    if (selected) DeckACyan else Color.White.copy(alpha = 0.10f),
+                    if (selected) DeckACyan else Color.White.copy(alpha = 0.12f),
                   ),
-                modifier = Modifier.height(26.dp).testTag("camera_preset_${preset.name.lowercase()}"),
+                modifier = Modifier.height(40.dp).testTag("camera_preset_${preset.name.lowercase()}"),
               ) {
                 Box(
-                  modifier = Modifier.padding(horizontal = 10.dp),
+                  modifier = Modifier.padding(horizontal = 12.dp),
                   contentAlignment = Alignment.Center,
                 ) {
                   Text(
                     text = preset.label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                     color = if (selected) DeckACyan else TextSecondary,
                   )
                 }
@@ -260,113 +327,83 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             }
           }
 
-          // Ultra-thin floating Glass Performance Dock
+          // Sleek floating Glass Dock (PLAY/CUE/SYNC/faders/knobs/cues are directly interactive on the 3D controller)
           Row(
             modifier =
               Modifier.align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(ConsoleBackground.copy(alpha = 0.72f))
-                .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(14.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            GlassDeckControls(
+            GlassDeckQuickControls(
               deck = uiState.deckA,
               accent = DeckACyan,
-              canSync = canSyncA,
-              onPlayPause = { viewModel.togglePlayPause(NativeAudioEngine.DECK_A) },
-              onCue = { viewModel.cue(NativeAudioEngine.DECK_A) },
-              onSync = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                viewModel.onSyncDeck(NativeAudioEngine.DECK_A)
-              },
+              alignLeft = true,
               onToggleSlip = { viewModel.toggleSlipMode(NativeAudioEngine.DECK_A) },
               onTogglePfl = { viewModel.toggleHeadphoneCue(NativeAudioEngine.DECK_A) },
               onLoadClick = { pickDeckALauncher.launch(arrayOf("audio/*")) },
-              modifier = Modifier.weight(1f),
             )
 
-            // Center glass dock: compact crossfader + EQ / FX / PAD / FADE pills
-            Column(
-              modifier = Modifier.width(214.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(3.dp),
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(5.dp),
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+              GlassActionPill(
+                label = "EQ",
+                active = showEqOverlay || uiState.deckA.eq10Enabled || uiState.deckB.eq10Enabled,
+                accent = DeckACyan,
+                testTag = "dock_3d_eq",
               ) {
-                GlassActionPill("EQ", showEqOverlay || uiState.deckA.eq10Enabled || uiState.deckB.eq10Enabled, DeckACyan) {
-                  showEqOverlay = !showEqOverlay
-                  if (showEqOverlay) {
-                    showFxStrip = false
-                    showSampler = false
-                  }
+                showEqOverlay = !showEqOverlay
+                if (showEqOverlay) {
+                  showFxStrip = false
+                  showSampler = false
                 }
-                GlassActionPill("FX", showFxStrip || uiState.hasAnyFxActive, DeckACyan) {
-                  showFxStrip = !showFxStrip
-                  if (showFxStrip) {
-                    showSampler = false
-                    showEqOverlay = false
-                  }
-                }
-                GlassActionPill("PAD", showSampler, DeckBAmber) {
-                  showSampler = !showSampler
-                  if (showSampler) {
-                    showFxStrip = false
-                    showEqOverlay = false
-                  }
-                }
-                GlassActionPill(
-                  label = if (uiState.autoFadeActive) "..." else "FADE",
-                  active = uiState.autoFadeActive,
-                  accent = DeckBAmber,
-                  onClick = viewModel::triggerAutoFade,
-                )
               }
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              GlassActionPill(
+                label = "FX",
+                active = showFxStrip || uiState.hasAnyFxActive,
+                accent = DeckACyan,
+                testTag = "dock_3d_fx",
               ) {
-                Text("A", style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp), color = DeckACyan)
-                Slider(
-                  value = uiState.crossfader,
-                  onValueChange = { next ->
-                    val prev = uiState.crossfader
-                    viewModel.setCrossfader(next)
-                    hapticCenterSnap(prev, next, center = 0f)
-                  },
-                  valueRange = -1f..1f,
-                  colors =
-                    SliderDefaults.colors(
-                      thumbColor = TextPrimary,
-                      activeTrackColor = DeckACyan.copy(alpha = 0.7f),
-                      inactiveTrackColor = DeckBAmber.copy(alpha = 0.7f),
-                    ),
-                  modifier = Modifier.weight(1f).height(20.dp).testTag("glass_crossfader"),
-                )
-                Text("B", style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp), color = DeckBAmber)
+                showFxStrip = !showFxStrip
+                if (showFxStrip) {
+                  showSampler = false
+                  showEqOverlay = false
+                }
               }
+              GlassActionPill(
+                label = "PAD",
+                active = showSampler,
+                accent = DeckBAmber,
+                testTag = "dock_3d_pad",
+              ) {
+                showSampler = !showSampler
+                if (showSampler) {
+                  showFxStrip = false
+                  showEqOverlay = false
+                }
+              }
+              GlassActionPill(
+                label = if (uiState.autoFadeActive) "..." else "FADE",
+                active = uiState.autoFadeActive,
+                accent = DeckBAmber,
+                testTag = "dock_3d_fade",
+                onClick = viewModel::triggerAutoFade,
+              )
             }
 
-            GlassDeckControls(
+            GlassDeckQuickControls(
               deck = uiState.deckB,
               accent = DeckBAmber,
-              canSync = canSyncB,
-              onPlayPause = { viewModel.togglePlayPause(NativeAudioEngine.DECK_B) },
-              onCue = { viewModel.cue(NativeAudioEngine.DECK_B) },
-              onSync = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                viewModel.onSyncDeck(NativeAudioEngine.DECK_B)
-              },
+              alignLeft = false,
               onToggleSlip = { viewModel.toggleSlipMode(NativeAudioEngine.DECK_B) },
               onTogglePfl = { viewModel.toggleHeadphoneCue(NativeAudioEngine.DECK_B) },
               onLoadClick = { pickDeckBLauncher.launch(arrayOf("audio/*")) },
-              modifier = Modifier.weight(1f),
             )
           }
         }
@@ -657,6 +694,10 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       visible = showLibrarySheet,
       state = libraryState,
       history = sessionHistory,
+      playlists = playlists,
+      selectedPlaylistId = selectedPlaylistId,
+      selectedPlaylistTracks = selectedPlaylistTracks,
+      queueEntries = queueEntries,
       onSearchQueryChange = viewModel::onSearchQueryChange,
       onBpmFilterChange = viewModel::onBpmFilterChange,
       onKeyFilterChange = viewModel::onKeyFilterChange,
@@ -672,6 +713,18 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
         showLibrarySheet = false
       },
       onEditTrackMetadata = { track -> editMetaLibraryTrack = track },
+      onToggleFavorite = viewModel::toggleFavorite,
+      onSelectPlaylist = viewModel::selectPlaylist,
+      onCreatePlaylist = viewModel::createPlaylist,
+      onRenamePlaylist = viewModel::renamePlaylist,
+      onDeletePlaylist = viewModel::deletePlaylist,
+      onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
+      onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
+      onEnqueueTrack = viewModel::enqueueTrack,
+      onEnqueueTrackNext = viewModel::enqueueTrackNext,
+      onMoveQueueItem = viewModel::moveQueueItem,
+      onRemoveQueueItem = viewModel::removeQueueItem,
+      onClearQueue = viewModel::clearQueue,
       onScanRequest = { viewModel.scanDeviceLibrary(context) },
       onLoadToA = { track ->
         viewModel.loadTrackFromLibrary(context, NativeAudioEngine.DECK_A, track)
@@ -707,7 +760,7 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       modifier = Modifier.align(Alignment.BottomCenter),
     )
 
-    // Translucent slide-up Dual 10-Band Graphic Equalizer overlay.
+    // 10-Band Graphic EQ: slides out from the right side in 3D mode, from bottom in 2D mode.
     GraphicEqOverlay(
       visible = showEqOverlay,
       deckA = uiState.deckA,
@@ -716,7 +769,8 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       onSetBand = viewModel::setEq10Band,
       onApplyPreset = viewModel::applyEq10Preset,
       onDismiss = { showEqOverlay = false },
-      modifier = Modifier.align(Alignment.BottomCenter),
+      sideDrawer = uiState.is3DEnabled,
+      modifier = Modifier.align(if (uiState.is3DEnabled) Alignment.CenterEnd else Alignment.BottomCenter),
     )
 
     // Translucent slide-up One-Shot Polyphonic Sampler Pad Bank overlay drawer.
@@ -785,68 +839,75 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
 }
 
 @Composable
-private fun GlassDeckControls(
+private fun GlassDeckQuickControls(
   deck: DeckUiState,
   accent: Color,
-  canSync: Boolean,
-  onPlayPause: () -> Unit,
-  onCue: () -> Unit,
-  onSync: () -> Unit,
+  alignLeft: Boolean,
   onToggleSlip: () -> Unit,
   onTogglePfl: () -> Unit,
   onLoadClick: () -> Unit,
-  modifier: Modifier = Modifier,
 ) {
   Row(
-    modifier = modifier,
     horizontalArrangement = Arrangement.spacedBy(5.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Surface(
-      onClick = onLoadClick,
-      shape = RoundedCornerShape(7.dp),
-      color = accent.copy(alpha = 0.16f),
-      border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
-      modifier = Modifier.size(30.dp),
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Text(deck.label, style = MaterialTheme.typography.labelMedium, color = accent)
+    if (alignLeft) {
+      Surface(
+        onClick = onLoadClick,
+        shape = RoundedCornerShape(7.dp),
+        color = accent.copy(alpha = 0.18f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.75f)),
+        modifier = Modifier.size(40.dp).testTag("dock_3d_load_${deck.label.lowercase()}"),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Text(deck.label, style = MaterialTheme.typography.labelMedium, color = accent)
+        }
       }
-    }
-    Surface(
-      onClick = onPlayPause,
-      enabled = deck.isLoaded,
-      shape = RoundedCornerShape(7.dp),
-      color = if (deck.isPlaying) accent else ControlWell.copy(alpha = 0.7f),
-      border = BorderStroke(1.dp, if (deck.isLoaded) accent else HairlineSubtle),
-      modifier = Modifier.size(width = 40.dp, height = 30.dp),
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(
-          imageVector = if (deck.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-          contentDescription = if (deck.isPlaying) "Pause" else "Play",
-          tint = if (!deck.isLoaded) TextMuted else if (deck.isPlaying) ConsoleBackground else accent,
-          modifier = Modifier.size(16.dp),
-        )
+      GlassActionPill("SLIP", deck.slipEnabled, accent, onClick = onToggleSlip)
+      Surface(
+        onClick = onTogglePfl,
+        shape = RoundedCornerShape(6.dp),
+        color = if (deck.headphoneCue) accent else ControlWell.copy(alpha = 0.7f),
+        border = BorderStroke(0.8.dp, if (deck.headphoneCue) accent else HairlineSubtle),
+        modifier = Modifier.size(40.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Filled.Headphones,
+            contentDescription = "Headphone cue",
+            tint = if (deck.headphoneCue) ConsoleBackground else TextSecondary,
+            modifier = Modifier.size(16.dp),
+          )
+        }
       }
-    }
-    GlassActionPill("CUE", false, accent, enabled = deck.isLoaded, onClick = onCue)
-    GlassActionPill("SYNC", deck.isSynced, accent, enabled = canSync, onClick = onSync)
-    GlassActionPill("SLIP", deck.slipEnabled, accent, onClick = onToggleSlip)
-    Surface(
-      onClick = onTogglePfl,
-      shape = RoundedCornerShape(6.dp),
-      color = if (deck.headphoneCue) accent else ControlWell.copy(alpha = 0.7f),
-      border = BorderStroke(0.8.dp, if (deck.headphoneCue) accent else HairlineSubtle),
-      modifier = Modifier.size(width = 30.dp, height = 28.dp),
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(
-          imageVector = Icons.Filled.Headphones,
-          contentDescription = "Headphone cue",
-          tint = if (deck.headphoneCue) ConsoleBackground else TextSecondary,
-          modifier = Modifier.size(13.dp),
-        )
+    } else {
+      Surface(
+        onClick = onTogglePfl,
+        shape = RoundedCornerShape(6.dp),
+        color = if (deck.headphoneCue) accent else ControlWell.copy(alpha = 0.7f),
+        border = BorderStroke(0.8.dp, if (deck.headphoneCue) accent else HairlineSubtle),
+        modifier = Modifier.size(40.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Filled.Headphones,
+            contentDescription = "Headphone cue",
+            tint = if (deck.headphoneCue) ConsoleBackground else TextSecondary,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      }
+      GlassActionPill("SLIP", deck.slipEnabled, accent, onClick = onToggleSlip)
+      Surface(
+        onClick = onLoadClick,
+        shape = RoundedCornerShape(7.dp),
+        color = accent.copy(alpha = 0.18f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.75f)),
+        modifier = Modifier.size(40.dp).testTag("dock_3d_load_${deck.label.lowercase()}"),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Text(deck.label, style = MaterialTheme.typography.labelMedium, color = accent)
+        }
       }
     }
   }
@@ -858,6 +919,7 @@ private fun GlassActionPill(
   active: Boolean,
   accent: Color,
   enabled: Boolean = true,
+  testTag: String? = null,
   onClick: () -> Unit,
 ) {
   Surface(
@@ -866,12 +928,12 @@ private fun GlassActionPill(
     shape = RoundedCornerShape(6.dp),
     color = if (active) accent.copy(alpha = 0.9f) else ControlWell.copy(alpha = 0.7f),
     border = BorderStroke(0.8.dp, if (active) accent else if (enabled) HairlineBorder else HairlineSubtle),
-    modifier = Modifier.height(28.dp),
+    modifier = Modifier.height(40.dp).then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
   ) {
-    Box(modifier = Modifier.padding(horizontal = 7.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
       Text(
         text = label,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
         color = if (active) ConsoleBackground else if (enabled) TextPrimary else TextMuted,
         maxLines = 1,
       )

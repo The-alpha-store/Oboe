@@ -30,6 +30,9 @@ import com.example.data.DeckLabDatabase
 import com.example.data.HotCueEntity
 import com.example.data.LibraryRepository
 import com.example.data.LoopEntity
+import com.example.data.PlaylistEntity
+import com.example.data.PlaylistTrackCount
+import com.example.data.QueueItemEntity
 import com.example.data.SamplerPadEntity
 import com.example.data.SessionHistoryEntity
 import com.example.data.SortPreferencesStore
@@ -260,6 +263,17 @@ data class DeckUiState(
   }
 }
 
+data class PlaylistSummary(
+  val id: Long,
+  val name: String,
+  val trackCount: Int,
+)
+
+data class QueueEntry(
+  val queueId: Long,
+  val track: TrackEntity,
+)
+
 data class LibraryUiState(
   val searchQuery: String = "",
   val bpmFilter: BpmFilter = BpmFilter.ALL,
@@ -272,9 +286,11 @@ data class LibraryUiState(
   val isScanning: Boolean = false,
   val totalTracks: Int = 0,
   val analyzedCount: Int = 0,
+  val favoritesCount: Int = 0,
   val duplicateCopiesHidden: Int = 0,
   val filteredTracks: List<TrackEntity> = emptyList(),
   val groupedTracks: List<TrackGroup> = emptyList(),
+  val favoriteGroups: List<TrackGroup> = emptyList(),
   val topSuggestions: List<ScoredTrackMatch> = emptyList(),
   val availableKeys: List<String> = emptyList(),
   val statusMessage: String? = null,
@@ -383,6 +399,41 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
   private val _scanStatus = MutableStateFlow<String?>(null)
   private val _sessionHistory = MutableStateFlow<List<SessionHistoryEntity>>(emptyList())
   val sessionHistory: StateFlow<List<SessionHistoryEntity>> = _sessionHistory.asStateFlow()
+  private val _playlistsRaw = MutableStateFlow<List<PlaylistEntity>>(emptyList())
+  private val _playlistCountsRaw = MutableStateFlow<List<PlaylistTrackCount>>(emptyList())
+  private val _selectedPlaylistId = MutableStateFlow<Long?>(null)
+  val selectedPlaylistId: StateFlow<Long?> = _selectedPlaylistId.asStateFlow()
+  private val _selectedPlaylistTracks = MutableStateFlow<List<TrackEntity>>(emptyList())
+  val selectedPlaylistTracks: StateFlow<List<TrackEntity>> = _selectedPlaylistTracks.asStateFlow()
+  private val _queueItemsRaw = MutableStateFlow<List<QueueItemEntity>>(emptyList())
+  private var playlistTracksJob: Job? = null
+
+  val playlists: StateFlow<List<PlaylistSummary>> =
+    combine(_playlistsRaw, _playlistCountsRaw) { list, counts ->
+      val byId = counts.associateBy({ it.playlistId }, { it.trackCount })
+      list.map { pl -> PlaylistSummary(id = pl.id, name = pl.name, trackCount = byId[pl.id] ?: 0) }
+    }.stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5_000),
+      initialValue = emptyList(),
+    )
+
+  private val tracksByUriFlow =
+    _allTracks.map { tracks -> tracks.associateBy { it.uri } }.flowOn(Dispatchers.Default)
+
+  val queueEntries: StateFlow<List<QueueEntry>> =
+    combine(_queueItemsRaw, tracksByUriFlow) { items, byUri ->
+      items.mapNotNull { item ->
+        byUri[item.trackUri]?.let { track -> QueueEntry(queueId = item.id, track = track) }
+      }
+    }
+      .flowOn(Dispatchers.Default)
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList(),
+      )
+
   private val stemSplitter = OfflineStemSplitter()
   private var batchAnalyzer: LibraryBatchAnalyzer? = null
   private var batchAnalysisJob: Job? = null
@@ -536,6 +587,10 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
           LibrarySorter.camelotSortOrder(key) ?: 99
         }
 
+      val favoritesCount = tracks.count { it.isFavorite }
+      val favoriteGroups =
+        sortedGroups.filter { grp -> grp.primary.isFavorite || grp.duplicates.any { it.isFavorite } }
+
       LibraryUiState(
         searchQuery = filter.query,
         bpmFilter = filter.bpmFilter,
@@ -548,9 +603,11 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         isScanning = meta.isScanning,
         totalTracks = tracks.size,
         analyzedCount = meta.analyzedCount,
+        favoritesCount = favoritesCount,
         duplicateCopiesHidden = hiddenDupes,
         filteredTracks = primaryTracks,
         groupedTracks = sortedGroups,
+        favoriteGroups = favoriteGroups,
         topSuggestions = topSuggestions,
         availableKeys = availableKeys,
         statusMessage = meta.scanStatus,
@@ -638,6 +695,27 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
       launch {
         repo.transitionFeedback.collect { list ->
           _transitionFeedback.value = list.associateBy { it.fromUri to it.toUri }
+        }
+      }
+      launch {
+        repo.playlists.collect { list ->
+          _playlistsRaw.value = list
+          val currentSel = _selectedPlaylistId.value
+          if (currentSel == null && list.isNotEmpty()) {
+            selectPlaylist(list.first().id)
+          } else if (currentSel != null && list.none { it.id == currentSel }) {
+            selectPlaylist(list.firstOrNull()?.id)
+          }
+        }
+      }
+      launch {
+        repo.playlistTrackCounts.collect { counts ->
+          _playlistCountsRaw.value = counts
+        }
+      }
+      launch {
+        repo.queueItems.collect { items ->
+          _queueItemsRaw.value = items
         }
       }
 
@@ -1199,6 +1277,123 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
       getRepository().recordTransitionSkipped(refUri, trackUri)
     }
     _uiState.update { it.copy(infoBannerMessage = "Got it — we'll suggest this pair less often.") }
+  }
+
+  // ---- Stage 5: Favourites, Playlists & Next-Up Queue ----
+
+  fun toggleFavorite(track: TrackEntity) {
+    val next = !track.isFavorite
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().setTrackFavorite(track.uri, next)
+    }
+  }
+
+  fun selectPlaylist(playlistId: Long?) {
+    _selectedPlaylistId.value = playlistId
+    playlistTracksJob?.cancel()
+    playlistTracksJob = null
+    if (playlistId == null) {
+      _selectedPlaylistTracks.value = emptyList()
+      return
+    }
+    playlistTracksJob =
+      viewModelScope.launch(Dispatchers.IO) {
+        getRepository().observeTracksForPlaylist(playlistId).collect { tracks ->
+          _selectedPlaylistTracks.value = tracks
+        }
+      }
+  }
+
+  fun createPlaylist(name: String, addTrackUri: String? = null) {
+    val clean = name.trim()
+    if (clean.isEmpty()) return
+    viewModelScope.launch(Dispatchers.IO) {
+      val repo = getRepository()
+      val id = repo.createPlaylist(clean) ?: return@launch
+      if (addTrackUri != null) {
+        repo.addTrackToPlaylist(id, addTrackUri)
+      }
+      withContext(Dispatchers.Main) {
+        selectPlaylist(id)
+      }
+      _uiState.update {
+        it.copy(
+          infoBannerMessage = if (addTrackUri != null) {
+            "Created \"$clean\" and added track."
+          } else {
+            "Created playlist \"$clean\"."
+          }
+        )
+      }
+    }
+  }
+
+  fun renamePlaylist(playlistId: Long, newName: String) {
+    val clean = newName.trim()
+    if (clean.isEmpty()) return
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().renamePlaylist(playlistId, clean)
+    }
+  }
+
+  fun deletePlaylist(playlistId: Long) {
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().deletePlaylist(playlistId)
+      if (_selectedPlaylistId.value == playlistId) {
+        withContext(Dispatchers.Main) { selectPlaylist(null) }
+      }
+    }
+  }
+
+  fun addTrackToPlaylist(playlistId: Long, track: TrackEntity) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val added = getRepository().addTrackToPlaylist(playlistId, track.uri)
+      val plName = _playlistsRaw.value.firstOrNull { it.id == playlistId }?.name ?: "playlist"
+      _uiState.update {
+        it.copy(
+          infoBannerMessage = if (added) "Added to \"$plName\"." else "Already in \"$plName\"."
+        )
+      }
+    }
+  }
+
+  fun removeTrackFromPlaylist(playlistId: Long, trackUri: String) {
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().removeTrackFromPlaylist(playlistId, trackUri)
+    }
+  }
+
+  fun enqueueTrack(track: TrackEntity) {
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().enqueueTrack(track.uri)
+      _uiState.update { it.copy(infoBannerMessage = "Queued \"${track.title}\".") }
+    }
+  }
+
+  fun enqueueTrackNext(track: TrackEntity) {
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().enqueueTrackNext(track.uri)
+      _uiState.update { it.copy(infoBannerMessage = "Next up: \"${track.title}\".") }
+    }
+  }
+
+  fun moveQueueItem(queueId: Long, moveUp: Boolean) {
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().moveQueueItem(queueId, moveUp)
+    }
+  }
+
+  fun removeQueueItem(queueId: Long) {
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().removeQueueItem(queueId)
+    }
+  }
+
+  fun clearQueue() {
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().clearQueue()
+      _uiState.update { it.copy(infoBannerMessage = "Next-up queue cleared.") }
+    }
   }
 
   fun toggleLibraryAnalysis(context: Context) {
@@ -2442,6 +2637,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     autoMixJob?.cancel()
     batchAnalyzer?.requestStop()
     batchAnalysisJob?.cancel()
+    playlistTracksJob?.cancel()
     recordingJob?.cancel()
     telemetryJob?.cancel()
     loadJobs.forEach { it?.cancel() }
@@ -2477,8 +2673,14 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
 }
 
 fun buildStage3DState(uiState: DjConsoleUiState): Stage3DState {
-  fun DeckUiState.to3DSnapshot(): Deck3DSnapshot =
-    Deck3DSnapshot(
+  fun DeckUiState.to3DSnapshot(): Deck3DSnapshot {
+    var cueMask = 0
+    for (cue in hotCues) {
+      val s = cue.slotIndex
+      if (s in 0..3) cueMask = cueMask or (1 shl s)
+    }
+    return Deck3DSnapshot(
+      trackUri = trackUri,
       title = trackName ?: "DECK $label",
       bpm = effectiveBpm ?: bpm,
       musicalKey = musicalKey,
@@ -2487,12 +2689,23 @@ fun buildStage3DState(uiState: DjConsoleUiState): Stage3DState {
       platterAngleDeg = platterAngleDeg,
       isLoaded = isLoaded,
       isPlaying = isPlaying,
+      isSynced = isSynced,
       rms = max(rmsL, rmsR),
       stemVocals = stemVocals,
       stemDrums = stemDrums,
       stemBass = stemBass,
       stemMelody = stemMelody,
+      gain = gain,
+      eqHighDb = eqHighDb,
+      eqMidDb = eqMidDb,
+      eqLowDb = eqLowDb,
+      filterKnob = filterKnob,
+      volume = volume,
+      pitchRate = pitchRate,
+      hotCueSetMask = cueMask,
+      waveformPeaks = waveformPeaks,
     )
+  }
 
   return Stage3DState(
     deckA = uiState.deckA.to3DSnapshot(),
@@ -2501,6 +2714,11 @@ fun buildStage3DState(uiState: DjConsoleUiState): Stage3DState {
     midRms = uiState.midRms,
     highRms = uiState.highRms,
     crossfader = uiState.crossfader,
+    masterVolume = uiState.masterVolume,
+    masterRmsL = uiState.masterRmsL,
+    masterRmsR = uiState.masterRmsR,
+    masterPeakL = uiState.masterPeakL,
+    masterPeakR = uiState.masterPeakR,
     ecoQuality = uiState.eco3DQuality,
     cameraPreset = uiState.cameraPreset,
   )

@@ -85,10 +85,10 @@ fun FxStripOverlay(
       fadeIn(tween(120)) +
         slideInVertically(
           animationSpec = spring(dampingRatio = 0.86f, stiffness = 760f, visibilityThreshold = IntOffset(0, 1)),
-        ) { it / 3 },
+        ) { it },
     exit =
       fadeOut(tween(100)) +
-        slideOutVertically(animationSpec = tween(120, easing = FastOutSlowInEasing)) { it / 3 },
+        slideOutVertically(animationSpec = tween(140, easing = FastOutSlowInEasing)) { it },
     modifier = modifier,
   ) {
     Column(

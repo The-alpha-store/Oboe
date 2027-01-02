@@ -25,6 +25,70 @@ data class TrackEntity(
   val lastPlayedAtMs: Long = 0L,
   val bpmUserEdited: Boolean = false,
   val keyUserEdited: Boolean = false,
+  val isFavorite: Boolean = false,
+)
+
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+  val name: String,
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+  tableName = "playlist_tracks",
+  primaryKeys = ["playlistId", "trackUri"],
+  foreignKeys = [
+    ForeignKey(
+      entity = PlaylistEntity::class,
+      parentColumns = ["id"],
+      childColumns = ["playlistId"],
+      onDelete = ForeignKey.CASCADE,
+    ),
+    ForeignKey(
+      entity = TrackEntity::class,
+      parentColumns = ["uri"],
+      childColumns = ["trackUri"],
+      onDelete = ForeignKey.CASCADE,
+    ),
+  ],
+  indices = [
+    Index(value = ["playlistId"]),
+    Index(value = ["trackUri"]),
+  ],
+)
+data class PlaylistTrackEntity(
+  val playlistId: Long,
+  val trackUri: String,
+  val position: Int = 0,
+  val addedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class PlaylistTrackCount(
+  val playlistId: Long,
+  val trackCount: Int,
+)
+
+@Entity(
+  tableName = "queue_items",
+  foreignKeys = [
+    ForeignKey(
+      entity = TrackEntity::class,
+      parentColumns = ["uri"],
+      childColumns = ["trackUri"],
+      onDelete = ForeignKey.CASCADE,
+    ),
+  ],
+  indices = [
+    Index(value = ["trackUri"]),
+    Index(value = ["position"]),
+  ],
+)
+data class QueueItemEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+  val trackUri: String,
+  val position: Int = 0,
+  val addedAtMs: Long = System.currentTimeMillis(),
 )
 
 @Entity(
