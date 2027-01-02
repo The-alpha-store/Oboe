@@ -173,6 +173,12 @@ data class DeckUiState(
   val isOuterRingNudging: Boolean = false,
   val isScratchHeldSilent: Boolean = false,
   val touchToSoundMs: Float? = null,
+  // Stage 7 Part 1: Muted deck video synced to C++ audio master clock
+  val videoUri: String? = null,
+  val showVideoOnDeck: Boolean = false,
+  val videoSyncDriftMs: Long = 0L,
+  val videoDroppedCorrections: Int = 0,
+  val videoErrorMessage: String? = null,
 ) {
   val isLoaded: Boolean get() = trackName != null
   val effectiveBpm: Float? get() = bpm?.let { it * pitchRate }
@@ -243,7 +249,12 @@ data class DeckUiState(
       isScratching == other.isScratching &&
       isOuterRingNudging == other.isOuterRingNudging &&
       isScratchHeldSilent == other.isScratchHeldSilent &&
-      touchToSoundMs == other.touchToSoundMs
+      touchToSoundMs == other.touchToSoundMs &&
+      videoUri == other.videoUri &&
+      showVideoOnDeck == other.showVideoOnDeck &&
+      videoSyncDriftMs == other.videoSyncDriftMs &&
+      videoDroppedCorrections == other.videoDroppedCorrections &&
+      videoErrorMessage == other.videoErrorMessage
   }
 
   override fun hashCode(): Int {
@@ -259,6 +270,8 @@ data class DeckUiState(
     result = 31 * result + rmsR.hashCode()
     result = 31 * result + hotCues.hashCode()
     result = 31 * result + waveformPeaks.contentHashCode()
+    result = 31 * result + (videoUri?.hashCode() ?: 0)
+    result = 31 * result + if (showVideoOnDeck) 1 else 0
     return result
   }
 }
@@ -331,8 +344,9 @@ data class DjConsoleUiState(
   val cueMasterMix: Float = 0.35f,
   val cameraPreset: CameraPreset = CameraPreset.DJ,
   val eco3DQuality: Boolean = false,
-  // Auto-Fade crossfader transition controls
+  // Auto-Fade & Auto Mix transition controls
   val autoFadeActive: Boolean = false,
+  val autoMixActive: Boolean = false,
   val autoFadeDurationSec: Int = 6,
 ) {
   val areKeysHarmonic: Boolean
@@ -438,6 +452,8 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
   private var batchAnalyzer: LibraryBatchAnalyzer? = null
   private var batchAnalysisJob: Job? = null
   private var autoMixJob: Job? = null
+  private var lastCrossfadeDominantDeck: Int? = null
+  private var lastRecordedCrossfadePair: Pair<String, String>? = null
 
   private data class DeckRef(
     val label: String,
@@ -1485,12 +1501,61 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     loadTrack(context, deckIndex, Uri.parse(track.uri), track.title, track.artist)
   }
 
+  fun loadVideo(
+    context: Context,
+    deckIndex: Int,
+    uri: Uri,
+  ) {
+    if (deckIndex !in 0..1) return
+    val uriStr = uri.toString()
+    updateDeck(deckIndex) {
+      it.copy(
+        videoUri = uriStr,
+        showVideoOnDeck = true,
+        videoSyncDriftMs = 0L,
+        videoDroppedCorrections = 0,
+        videoErrorMessage = null,
+      )
+    }
+    _uiState.update { it.copy(infoBannerMessage = "Loading muted video on Deck ${if (deckIndex == 0) "A" else "B"}…") }
+    loadTrack(context, deckIndex, uri, preserveVideo = true)
+  }
+
+  fun toggleVideoView(deckIndex: Int) {
+    if (deckIndex !in 0..1) return
+    val cur = getDeck(deckIndex)
+    if (cur.videoUri == null) return
+    updateDeck(deckIndex) { it.copy(showVideoOnDeck = !it.showVideoOnDeck) }
+  }
+
+  fun updateVideoSyncTelemetry(
+    deckIndex: Int,
+    driftMs: Long,
+    droppedCorrections: Int,
+    errorMessage: String?,
+  ) {
+    if (deckIndex !in 0..1) return
+    val cur = getDeck(deckIndex)
+    if (cur.videoSyncDriftMs == driftMs &&
+      cur.videoDroppedCorrections == droppedCorrections &&
+      cur.videoErrorMessage == errorMessage
+    ) return
+    updateDeck(deckIndex) {
+      it.copy(
+        videoSyncDriftMs = driftMs,
+        videoDroppedCorrections = droppedCorrections,
+        videoErrorMessage = errorMessage,
+      )
+    }
+  }
+
   fun loadTrack(
     context: Context,
     deckIndex: Int,
     uri: Uri,
     knownTitle: String? = null,
     knownArtist: String? = null,
+    preserveVideo: Boolean = false,
   ) {
     if (deckIndex !in 0..1) return
     val ctx = context.applicationContext
@@ -1512,6 +1577,11 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         loopInMs = null,
         loopOutMs = null,
         isSynced = false,
+        videoUri = if (preserveVideo) it.videoUri else null,
+        showVideoOnDeck = if (preserveVideo) it.showVideoOnDeck else false,
+        videoSyncDriftMs = if (preserveVideo) it.videoSyncDriftMs else 0L,
+        videoDroppedCorrections = if (preserveVideo) it.videoDroppedCorrections else 0,
+        videoErrorMessage = if (preserveVideo) it.videoErrorMessage else null,
       )
     }
 
@@ -2418,6 +2488,30 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     val snapped = snapZero(value, -1f, 1f, 0.025f)
     audioEngine?.setCrossfader(snapped)
     _uiState.update { it.copy(crossfader = snapped, autoFadeActive = false) }
+    trackManualCrossfadeTransition(snapped)
+  }
+
+  private fun trackManualCrossfadeTransition(xf: Float) {
+    val dominantDeck =
+      when {
+        xf <= -0.65f -> NativeAudioEngine.DECK_A
+        xf >= 0.65f -> NativeAudioEngine.DECK_B
+        else -> return
+      }
+    val prev = lastCrossfadeDominantDeck
+    lastCrossfadeDominantDeck = dominantDeck
+    if (prev == null || prev == dominantDeck) return
+    val fromDeck = getDeck(prev)
+    val toDeck = getDeck(dominantDeck)
+    val fromUri = fromDeck.trackUri ?: return
+    val toUri = toDeck.trackUri ?: return
+    if (fromUri == toUri || !toDeck.isPlaying) return
+    val pair = fromUri to toUri
+    if (lastRecordedCrossfadePair == pair) return
+    lastRecordedCrossfadePair = pair
+    viewModelScope.launch(Dispatchers.IO) {
+      getRepository().recordTransitionMixed(fromUri, toUri)
+    }
   }
 
   // ---- Auto-Fade Crossfader Transition ----
@@ -2463,6 +2557,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         }
         audioEngine?.setCrossfader(targetXf)
         _uiState.update { it.copy(crossfader = targetXf, autoFadeActive = false) }
+        trackManualCrossfadeTransition(targetXf)
         autoFadeJob = null
       }
   }
@@ -2530,7 +2625,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     if (autoMixJob?.isActive == true) {
       autoMixJob?.cancel()
       autoMixJob = null
-      _uiState.update { it.copy(infoBannerMessage = "Auto Mix cancelled.") }
+      _uiState.update { it.copy(autoMixActive = false, autoFadeActive = false, infoBannerMessage = "Auto Mix cancelled.") }
       return
     }
     val console = _uiState.value
@@ -2551,77 +2646,120 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     val nextTrack = top.track
     val targetXf = if (incomingIdx == NativeAudioEngine.DECK_A) -1f else 1f
     val startXf = console.crossfader
+    val origOutLow = outgoing.eqLowDb
+    val origInLow = getDeck(incomingIdx).eqLowDb
 
     _uiState.update {
-      it.copy(infoBannerMessage = "Auto Mix (${top.score}%): ${nextTrack.title} — ${top.reason}")
+      it.copy(
+        autoMixActive = true,
+        infoBannerMessage = "Auto Mix (${top.score}%): ${nextTrack.title} — ${top.reason}",
+      )
     }
     loadTrackFromLibrary(context, incomingIdx, nextTrack)
 
     autoMixJob =
       viewModelScope.launch {
-        // Wait up to 8s until incoming track becomes playable on the deck.
-        var waited = 0L
-        while (waited < 8_000L) {
+        var completed = false
+        try {
+          // Wait up to 8s until incoming track becomes playable on the deck.
+          var waited = 0L
+          while (waited < 8_000L) {
+            val inc = getDeck(incomingIdx)
+            if (inc.trackUri == nextTrack.uri && inc.isLoaded && !inc.isLoading) break
+            delay(100L)
+            waited += 100L
+          }
           val inc = getDeck(incomingIdx)
-          if (inc.trackUri == nextTrack.uri && inc.isLoaded && !inc.isLoading) break
-          delay(120L)
-          waited += 120L
-        }
-        val inc = getDeck(incomingIdx)
-        if (inc.trackUri != nextTrack.uri || !inc.isLoaded || inc.isLoading) {
-          _uiState.update { it.copy(infoBannerMessage = "Auto Mix timed out loading next track.") }
-          autoMixJob = null
-          return@launch
-        }
+          if (inc.trackUri != nextTrack.uri || !inc.isLoaded || inc.isLoading) {
+            _uiState.update { it.copy(infoBannerMessage = "Auto Mix timed out loading next track.") }
+            return@launch
+          }
 
-        // Match tempo only when both BPMs are known (honors half/double-time multiplier).
-        val outEffBpm = outgoing.effectiveBpm ?: outgoing.bpm
-        val incBpm = inc.bpm
-        if (outEffBpm != null && outEffBpm > 0f && incBpm != null && incBpm > 0f) {
-          val rate = (outEffBpm / (incBpm * top.matchedBpmMultiplier)).coerceIn(0.5f, 2.0f)
-          audioEngine?.setPitch(incomingIdx, rate)
-          audioEngine?.setFxBpm(incomingIdx, incBpm * rate)
-          updateDeck(incomingIdx) { it.copy(pitchRate = rate, isSynced = true) }
-        }
-
-        // Start incoming deck & record transition for learning.
-        audioEngine?.setPlaying(incomingIdx, true)
-        updateDeck(incomingIdx) { it.copy(isPlaying = true) }
-        viewModelScope.launch(Dispatchers.IO) {
-          val repo = getRepository()
-          repo.recordTrackPlayed(nextTrack.uri)
-          outgoing.trackUri?.let { fromUri -> repo.recordTransitionMixed(fromUri, nextTrack.uri) }
-        }
-
-        // Smooth crossfade + bass swap across configured autoFadeDurationSec.
-        val durationMs = _uiState.value.autoFadeDurationSec.coerceIn(2, 12) * 1000L
-        val stepMs = 30L
-        val steps = (durationMs / stepMs).coerceAtLeast(1L)
-        _uiState.update { it.copy(autoFadeActive = true) }
-        for (i in 1..steps) {
-          val t = i.toFloat() / steps.toFloat()
-          val smooth = t * t * (3f - 2f * t)
-          val xf = startXf + (targetXf - startXf) * smooth
-          audioEngine?.setCrossfader(xf)
-          // Bass swap: smoothly cut outgoing low EQ and raise incoming low EQ across midpoint.
-          val outLowDb = (-18f * smooth).coerceIn(-18f, 0f)
-          val inLowDb = (-18f * (1f - smooth)).coerceIn(-18f, 0f)
+          // Match tempo when both BPMs are known (honors half/double-time multiplier).
           val curOut = getDeck(outgoingIdx)
-          val curIn = getDeck(incomingIdx)
-          audioEngine?.setEq(outgoingIdx, outLowDb, curOut.eqMidDb, curOut.eqHighDb)
-          audioEngine?.setEq(incomingIdx, inLowDb, curIn.eqMidDb, curIn.eqHighDb)
-          _uiState.update { it.copy(crossfader = xf) }
-          delay(stepMs)
+          val outEffBpm = curOut.effectiveBpm ?: curOut.bpm
+          val matchedRate = SmartTrackMatcher.computeTempoMatchRate(outEffBpm, inc.bpm, top.matchedBpmMultiplier)
+          if (matchedRate != null && inc.bpm != null) {
+            audioEngine?.setPitch(incomingIdx, matchedRate)
+            audioEngine?.setFxBpm(incomingIdx, inc.bpm * matchedRate)
+            updateDeck(incomingIdx) { it.copy(pitchRate = matchedRate, isSynced = true) }
+          }
+
+          // Align incoming deck to its first downbeat offset (if detected inside the intro).
+          val incDurMs = (inc.durationSeconds * 1000f).toLong()
+          if (inc.beatOffsetMs in 20L..minOf(15_000L, incDurMs.coerceAtLeast(20L))) {
+            val cueFrac = (inc.beatOffsetMs.toFloat() / incDurMs.toFloat()).coerceIn(0f, 1f)
+            audioEngine?.seekFraction(incomingIdx, cueFrac)
+            updateDeck(incomingIdx) { it.copy(progressFraction = cueFrac, positionSeconds = inc.beatOffsetMs / 1000f) }
+          }
+
+          // Start on the outgoing deck's next 4-beat bar boundary using the C++ master clock.
+          if (curOut.isPlaying && outEffBpm != null && outEffBpm > 0f) {
+            val initialWait = SmartTrackMatcher.computeMsToNextBar(curOut.positionMs, curOut.beatOffsetMs, outEffBpm)
+            if (initialWait > 0L) {
+              _uiState.update { it.copy(infoBannerMessage = "Auto Mix: waiting for next bar…") }
+              val deadlineMs = SystemClock.elapsedRealtime() + initialWait + 450L
+              while (SystemClock.elapsedRealtime() < deadlineMs) {
+                val liveOut = getDeck(outgoingIdx)
+                if (!liveOut.isPlaying) break
+                val liveBpm = liveOut.effectiveBpm ?: liveOut.bpm ?: break
+                val remMs = SmartTrackMatcher.computeMsToNextBar(liveOut.positionMs, liveOut.beatOffsetMs, liveBpm)
+                if (remMs <= 30L) break
+                delay(minOf(remMs, 25L))
+              }
+            }
+          }
+
+          // Start incoming deck on the bar & record play + transition pair for learning.
+          audioEngine?.setPlaying(incomingIdx, true)
+          updateDeck(incomingIdx) { it.copy(isPlaying = true) }
+          outgoing.trackUri?.let { fromUri -> lastRecordedCrossfadePair = fromUri to nextTrack.uri }
+          lastCrossfadeDominantDeck = incomingIdx
+          viewModelScope.launch(Dispatchers.IO) {
+            val repo = getRepository()
+            repo.recordTrackPlayed(nextTrack.uri)
+            outgoing.trackUri?.let { fromUri -> repo.recordTransitionMixed(fromUri, nextTrack.uri) }
+          }
+
+          // Smooth S-curve crossfade + bass swap across configured autoFadeDurationSec.
+          val durationMs = _uiState.value.autoFadeDurationSec.coerceIn(2, 12) * 1000L
+          val stepMs = 30L
+          val steps = (durationMs / stepMs).coerceAtLeast(1L)
+          _uiState.update { it.copy(autoFadeActive = true) }
+          for (i in 1..steps) {
+            val t = i.toFloat() / steps.toFloat()
+            val smooth = t * t * (3f - 2f * t)
+            val xf = startXf + (targetXf - startXf) * smooth
+            audioEngine?.setCrossfader(xf)
+            // Bass swap: smoothly cut outgoing low EQ and bring incoming low EQ up cleanly.
+            val outLowDb = (-18f * smooth).coerceIn(-18f, 0f)
+            val inLowDb = (-18f * (1f - smooth)).coerceIn(-18f, 0f)
+            val outState = getDeck(outgoingIdx)
+            val inState = getDeck(incomingIdx)
+            audioEngine?.setEq(outgoingIdx, outLowDb, outState.eqMidDb, outState.eqHighDb)
+            audioEngine?.setEq(incomingIdx, inLowDb, inState.eqMidDb, inState.eqHighDb)
+            if (i % 2L == 0L || i == steps) {
+              updateDeck(outgoingIdx) { it.copy(eqLowDb = outLowDb) }
+              updateDeck(incomingIdx) { it.copy(eqLowDb = inLowDb) }
+            }
+            _uiState.update { it.copy(crossfader = xf) }
+            delay(stepMs)
+          }
+          audioEngine?.setCrossfader(targetXf)
+          _uiState.update { it.copy(crossfader = targetXf) }
+          completed = true
+        } finally {
+          val outReset = if (completed) 0f else origOutLow
+          val inReset = if (completed) 0f else origInLow
+          val outState = getDeck(outgoingIdx)
+          val inState = getDeck(incomingIdx)
+          audioEngine?.setEq(outgoingIdx, outReset, outState.eqMidDb, outState.eqHighDb)
+          audioEngine?.setEq(incomingIdx, inReset, inState.eqMidDb, inState.eqHighDb)
+          updateDeck(outgoingIdx) { it.copy(eqLowDb = outReset) }
+          updateDeck(incomingIdx) { it.copy(eqLowDb = inReset) }
+          _uiState.update { it.copy(autoFadeActive = false, autoMixActive = false) }
+          autoMixJob = null
         }
-        audioEngine?.setCrossfader(targetXf)
-        val curOut = getDeck(outgoingIdx)
-        val curIn = getDeck(incomingIdx)
-        audioEngine?.setEq(outgoingIdx, 0f, curOut.eqMidDb, curOut.eqHighDb)
-        audioEngine?.setEq(incomingIdx, 0f, curIn.eqMidDb, curIn.eqHighDb)
-        updateDeck(outgoingIdx) { it.copy(eqLowDb = 0f) }
-        updateDeck(incomingIdx) { it.copy(eqLowDb = 0f) }
-        _uiState.update { it.copy(crossfader = targetXf, autoFadeActive = false) }
-        autoMixJob = null
       }
   }
 

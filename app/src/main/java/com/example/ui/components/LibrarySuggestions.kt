@@ -222,7 +222,7 @@ private fun LibrarySuggestionRow(
       // Score badge (prefixed with ~ when metadata is incomplete / less certain)
       Box(
         modifier =
-          Modifier.width(46.dp)
+          Modifier.width(50.dp)
             .clip(RoundedCornerShape(7.dp))
             .background(scoreColor.copy(alpha = 0.14f))
             .border(0.8.dp, scoreColor.copy(alpha = 0.65f), RoundedCornerShape(7.dp))
@@ -237,7 +237,7 @@ private fun LibrarySuggestionRow(
             maxLines = 1,
           )
           Text(
-            text = if (suggestion.isUncertain) "less sure" else "#$rank",
+            text = if (suggestion.isUncertain) "${suggestion.knownWeight}% info" else "#$rank",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp, lineHeight = 8.5.sp),
             color = if (suggestion.isUncertain) MeterYellow else TextMuted,
             maxLines = 1,

@@ -225,8 +225,8 @@ fun TopConsoleBar(
       Surface(
         onClick = onAutoMix,
         shape = RoundedCornerShape(6.dp),
-        color = MeterGreen.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, MeterGreen.copy(alpha = 0.72f)),
+        color = if (uiState.autoMixActive) MeterGreen else MeterGreen.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, if (uiState.autoMixActive) MeterGreen else MeterGreen.copy(alpha = 0.72f)),
         modifier = Modifier.height(40.dp).testTag("top_auto_mix_button"),
       ) {
         Row(
@@ -237,13 +237,13 @@ fun TopConsoleBar(
           Icon(
             imageVector = Icons.Filled.AutoAwesome,
             contentDescription = "Auto Mix next best song",
-            tint = MeterGreen,
+            tint = if (uiState.autoMixActive) ConsoleBackground else MeterGreen,
             modifier = Modifier.size(14.dp),
           )
           Text(
             text = "MIX",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.4.sp),
-            color = MeterGreen,
+            color = if (uiState.autoMixActive) ConsoleBackground else MeterGreen,
             maxLines = 1,
           )
         }

@@ -204,4 +204,83 @@ class SmartTrackMatcherTest {
       assertTrue(top[i].score >= top[i + 1].score)
     }
   }
+
+  @Test
+  fun missingGenreOnly_rescalesKnownWeightAndMarksUncertain() {
+    val result = SmartTrackMatcher.scoreCandidate(
+      reference = ref(genre = "House"),
+      candidate = candidate("no_genre", genre = null),
+      energyGoal = EnergyGoal.KEEP,
+      nowMs = baseNowMs,
+    )
+    assertEquals(90, result.knownWeight)
+    assertEquals(100, result.score)
+    assertTrue(result.isUncertain)
+  }
+
+  @Test
+  fun exactWeightBreakdown_matchesSpec35_30_20_10_5() {
+    // Only key matches (clash on BPM/energy/genre, played just now -> freshness 0)
+    val keyOnly = SmartTrackMatcher.scoreCandidate(
+      reference = ref(key = "8A", bpm = 128f, energy = 0.9f, genre = "Techno"),
+      candidate = candidate("k", key = "8A", bpm = 90f, energy = 0.1f, genre = "Jazz", lastPlayedAtMs = baseNowMs - 60_000L),
+      energyGoal = EnergyGoal.KEEP,
+      nowMs = baseNowMs,
+    )
+    // 35 key + 0 tempo + 0 energy + 2 diff-genre + 0 freshness = 37
+    assertEquals(37, keyOnly.score)
+
+    // Same key vs relative key vs adjacent key vs clash
+    val same = SmartTrackMatcher.scoreCandidate(ref(key = "8A"), candidate("s", key = "8A"), EnergyGoal.KEEP, baseNowMs).score
+    val rel = SmartTrackMatcher.scoreCandidate(ref(key = "8A"), candidate("r", key = "8B"), EnergyGoal.KEEP, baseNowMs).score
+    val adj = SmartTrackMatcher.scoreCandidate(ref(key = "8A"), candidate("a", key = "9A"), EnergyGoal.KEEP, baseNowMs).score
+    val clash = SmartTrackMatcher.scoreCandidate(ref(key = "8A"), candidate("c", key = "2B"), EnergyGoal.KEEP, baseNowMs).score
+    assertEquals(100, same)
+    assertEquals(96, rel)
+    assertEquals(93, adj)
+    assertEquals(65, clash)
+  }
+
+  @Test
+  fun allMissingMetadata_rescalesFreshnessOnlyAndMarksUncertain() {
+    val fresh = SmartTrackMatcher.scoreCandidate(
+      reference = ref(bpm = null, key = null, energy = null, genre = null),
+      candidate = candidate("empty_fresh", bpm = null, key = null, energy = null, genre = null, lastPlayedAtMs = 0L),
+      energyGoal = EnergyGoal.KEEP,
+      nowMs = baseNowMs,
+    )
+    val recent = SmartTrackMatcher.scoreCandidate(
+      reference = ref(bpm = null, key = null, energy = null, genre = null),
+      candidate = candidate("empty_recent", bpm = null, key = null, energy = null, genre = null, lastPlayedAtMs = baseNowMs - 60_000L),
+      energyGoal = EnergyGoal.KEEP,
+      nowMs = baseNowMs,
+    )
+    assertEquals(5, fresh.knownWeight)
+    assertEquals(100, fresh.score)
+    assertTrue(fresh.isUncertain)
+    assertEquals(5, recent.knownWeight)
+    assertEquals(0, recent.score)
+    assertTrue(recent.isUncertain)
+  }
+
+  @Test
+  fun computeMsToNextBar_alignsToBeatOffsetAndBarBoundary() {
+    // 120 BPM => 500ms/beat, 2000ms/bar
+    assertEquals(500L, SmartTrackMatcher.computeMsToNextBar(positionMs = 1500L, beatOffsetMs = 0L, effectiveBpm = 120f))
+    // With 200ms beat offset, bar 2 is at 2200ms; at 2210ms we are within 40ms tolerance -> 0ms
+    assertEquals(0L, SmartTrackMatcher.computeMsToNextBar(positionMs = 2210L, beatOffsetMs = 200L, effectiveBpm = 120f))
+    // Just before bar boundary (within 40ms) -> start immediately
+    assertEquals(0L, SmartTrackMatcher.computeMsToNextBar(positionMs = 1980L, beatOffsetMs = 0L, effectiveBpm = 120f))
+    // Unknown BPM -> never block Auto Mix
+    assertEquals(0L, SmartTrackMatcher.computeMsToNextBar(positionMs = 1200L, beatOffsetMs = 0L, effectiveBpm = null))
+  }
+
+  @Test
+  fun computeTempoMatchRate_handlesNormalHalfAndDoubleTime() {
+    assertEquals(1.03125f, SmartTrackMatcher.computeTempoMatchRate(132f, 128f, 1.0f)!!, 0.0001f)
+    assertEquals(1.0f, SmartTrackMatcher.computeTempoMatchRate(128f, 64f, 2.0f)!!, 0.0001f)
+    assertEquals(1.0f, SmartTrackMatcher.computeTempoMatchRate(85f, 170f, 0.5f)!!, 0.0001f)
+    assertEquals(null, SmartTrackMatcher.computeTempoMatchRate(128f, null, 1.0f))
+    assertEquals(null, SmartTrackMatcher.computeTempoMatchRate(null, 128f, 1.0f))
+  }
 }

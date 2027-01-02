@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.NativeAudioEngine
 import com.example.ui.DeckUiState
+import com.example.video.DeckVideoSurface
 import com.example.ui.theme.ConsoleBackground
 import com.example.ui.theme.ControlWell
 import com.example.ui.theme.CueBlue
@@ -125,6 +126,9 @@ fun DeckPanel(
   onTriggerBackspin: () -> Unit = {},
   onTriggerBrake: () -> Unit = {},
   onToggleScratchPattern: (Int) -> Unit = {},
+  onPickVideo: () -> Unit = {},
+  onToggleVideoView: () -> Unit = {},
+  onVideoSyncTelemetry: (Long, Int, String?) -> Unit = { _, _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   val deckTag = if (state.deckIndex == 0) "deck_a" else "deck_b"
@@ -306,32 +310,44 @@ fun DeckPanel(
           }
         }
 
-        // Maximized full-art turntable platter (largest element on screen)
+        // Maximized full-art turntable platter OR Stage 7 Part 1 muted synced video preview
         Box(
           modifier =
             Modifier.weight(1f)
               .fillMaxHeight()
               .graphicsLayer {
-                rotationX = tiltX
-                scaleX = tiltScale
-                scaleY = tiltScale
+                rotationX = if (state.showVideoOnDeck) 0f else tiltX
+                scaleX = if (state.showVideoOnDeck) 1f else tiltScale
+                scaleY = if (state.showVideoOnDeck) 1f else tiltScale
                 cameraDistance = 12f * density
               },
           contentAlignment = Alignment.Center,
         ) {
-          TurntablePlatter(
-            state = state,
-            accentColor = accentColor,
-            onScratchStart = onScratchStart,
-            onScratchRotateDegrees = onScratchRotateDegrees,
-            onScratchEnd = onScratchEnd,
-            onScratchStartTimed = onScratchStartTimed,
-            onScratchVelocity = onScratchVelocity,
-            onScratchEndTimed = onScratchEndTimed,
-            onOuterRingNudge = onOuterRingNudge,
-            testTag = "${deckTag}_platter",
-            modifier = Modifier.fillMaxHeight(0.99f),
-          )
+          if (state.showVideoOnDeck && state.videoUri != null) {
+            DeckVideoSurface(
+              deck = state,
+              accentColor = accentColor,
+              deckTag = deckTag,
+              onSyncTelemetry = onVideoSyncTelemetry,
+              onPickVideo = onPickVideo,
+              onSwitchToDisc = onToggleVideoView,
+              modifier = Modifier.fillMaxHeight(0.98f),
+            )
+          } else {
+            TurntablePlatter(
+              state = state,
+              accentColor = accentColor,
+              onScratchStart = onScratchStart,
+              onScratchRotateDegrees = onScratchRotateDegrees,
+              onScratchEnd = onScratchEnd,
+              onScratchStartTimed = onScratchStartTimed,
+              onScratchVelocity = onScratchVelocity,
+              onScratchEndTimed = onScratchEndTimed,
+              onOuterRingNudge = onOuterRingNudge,
+              testTag = "${deckTag}_platter",
+              modifier = Modifier.fillMaxHeight(0.99f),
+            )
+          }
         }
 
         // Long Tempo Fader + Pitch Bend (+/-) + double-tap reset readout
@@ -434,6 +450,14 @@ fun DeckPanel(
           enabled = state.isLoaded && bpmKnown,
           onClick = { onToggleScratchPattern(NativeAudioEngine.SCRATCH_TRANSFORMER) },
           modifier = Modifier.weight(1f).fillMaxHeight().testTag("${deckTag}_scratch_transformer"),
+        )
+        SmallPad(
+          text = if (state.videoUri != null && state.showVideoOnDeck) "DISC" else "VID",
+          active = state.videoUri != null,
+          activeColor = MeterGreen,
+          enabled = true,
+          onClick = { if (state.videoUri == null) onPickVideo() else onToggleVideoView() },
+          modifier = Modifier.weight(1f).fillMaxHeight().testTag("${deckTag}_video_button"),
         )
       }
 

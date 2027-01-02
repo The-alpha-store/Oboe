@@ -151,6 +151,32 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
       }
     }
 
+  val pickVideoALauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
+        viewModel.loadVideo(context, NativeAudioEngine.DECK_A, uri)
+      }
+    }
+
+  val pickVideoBLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
+        viewModel.loadVideo(context, NativeAudioEngine.DECK_B, uri)
+      }
+    }
+
   val pickSampleLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
       val padIdx = pendingImportPadIndex
@@ -485,6 +511,11 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
               haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
               viewModel.toggleScratchPattern(NativeAudioEngine.DECK_A, mode)
             },
+            onPickVideo = { pickVideoALauncher.launch(arrayOf("video/*")) },
+            onToggleVideoView = { viewModel.toggleVideoView(NativeAudioEngine.DECK_A) },
+            onVideoSyncTelemetry = { driftMs, drops, err ->
+              viewModel.updateVideoSyncTelemetry(NativeAudioEngine.DECK_A, driftMs, drops, err)
+            },
             modifier = Modifier.weight(1f).fillMaxHeight(),
           )
 
@@ -643,6 +674,11 @@ fun DjConsoleScreen(viewModel: DjViewModel) {
             onToggleScratchPattern = { mode ->
               haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
               viewModel.toggleScratchPattern(NativeAudioEngine.DECK_B, mode)
+            },
+            onPickVideo = { pickVideoBLauncher.launch(arrayOf("video/*")) },
+            onToggleVideoView = { viewModel.toggleVideoView(NativeAudioEngine.DECK_B) },
+            onVideoSyncTelemetry = { driftMs, drops, err ->
+              viewModel.updateVideoSyncTelemetry(NativeAudioEngine.DECK_B, driftMs, drops, err)
             },
             modifier = Modifier.weight(1f).fillMaxHeight(),
           )

@@ -218,8 +218,8 @@ object SmartTrackMatcher {
     if (skipPenalty > 0 && mixedBonus == 0) reasons.add("skipped before")
 
     val finalScore = (baseScore - artistPenalty + learningDelta).roundToInt().coerceIn(0, 100)
-    // Mark uncertain when any major signal (key, BPM, or energy — weight >= 20) is missing.
-    val isUncertain = (refKey == null || candKey == null || refBpm == null || candBpm == null || refEnergy == null || candEnergy == null)
+    // Mark uncertain whenever any scoring signal is missing so the score had to be rescaled.
+    val isUncertain = knownWeight < 100f
 
     val reasonStr =
       if (reasons.isNotEmpty()) {
@@ -317,5 +317,41 @@ object SmartTrackMatcher {
       it.isNotEmpty() && it != "<unknown>" && it != "unknown"
     }
     return cleaned
+  }
+
+  /**
+   * Computes milliseconds until the next 4-beat bar boundary relative to [beatOffsetMs].
+   * Returns 0 when already within [onBeatToleranceMs] of a bar downbeat or when BPM is invalid.
+   */
+  fun computeMsToNextBar(
+    positionMs: Long,
+    beatOffsetMs: Long,
+    effectiveBpm: Float?,
+    onBeatToleranceMs: Long = 40L,
+  ): Long {
+    val bpm = effectiveBpm?.takeIf { it > 0f } ?: return 0L
+    val barMs = (60_000.0 / bpm.toDouble()) * 4.0
+    val relMs = (positionMs - beatOffsetMs).toDouble()
+    val mod = relMs % barMs
+    val phaseInBar = if (mod < 0.0) mod + barMs else mod
+    if (phaseInBar <= onBeatToleranceMs.toDouble() || (barMs - phaseInBar) <= onBeatToleranceMs.toDouble()) {
+      return 0L
+    }
+    return (barMs - phaseInBar).toLong().coerceAtLeast(0L)
+  }
+
+  /**
+   * Computes deck pitch rate so [candidateBpm] (honoring half/double-time [matchedMultiplier])
+   * matches [targetEffectiveBpm], clamped to the engine's safe range (0.5x..2.0x).
+   */
+  fun computeTempoMatchRate(
+    targetEffectiveBpm: Float?,
+    candidateBpm: Float?,
+    matchedMultiplier: Float,
+  ): Float? {
+    val target = targetEffectiveBpm?.takeIf { it > 0f } ?: return null
+    val cand = candidateBpm?.takeIf { it > 0f } ?: return null
+    val mult = matchedMultiplier.takeIf { it > 0f } ?: 1.0f
+    return (target / (cand * mult)).coerceIn(0.5f, 2.0f)
   }
 }
